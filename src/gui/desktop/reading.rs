@@ -31,7 +31,7 @@ impl ReaderApp {
                 let font = font_medium(16.);
                 let chapter = self.chapter().map_or("", |c| c.name.as_str());
                 #[cfg(translation)]
-                let mut reserved = 250.0;
+                let mut reserved = 296.0;
                 #[cfg(translation)]
                 {
                     if translation_state.info.is_some_and(|info| info.total > 0) {
@@ -48,7 +48,7 @@ impl ReaderApp {
                     }
                 }
                 #[cfg(not(translation))]
-                let reserved = 250.0;
+                let reserved = 296.0;
                 let label = ui_theme::ellipsize(
                     ctx,
                     &format!("{}   /   {chapter}", m.name),
@@ -57,7 +57,9 @@ impl ReaderApp {
                 );
                 ui.label(RichText::new(label).font(font).color(p.on_surface));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(16.);
+                    ui.add_space(10.);
+                    self.fullscreen_button(ui, ctx, p);
+                    ui.add_space(6.);
                     for (mode, name) in [
                         (ReadingMode::Webtoon, "Webtoon"),
                         (ReadingMode::Rtl, "RTL"),
@@ -133,7 +135,7 @@ impl ReaderApp {
                         p.on_surface,
                     );
                     if total > 0 {
-                        let current = (self.webtoon_focus + 1).min(total);
+                        let current = (self.webtoon.focus + 1).min(total);
                         let page_label = format!("{current} / {total}");
                         let response = ui_theme::chip(ui, p, &page_label, false);
                         let response =

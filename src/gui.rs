@@ -7,6 +7,7 @@ use crate::downloads;
 use crate::extensions::{self, AvailableExtension, ExtensionStore, InstalledExtension};
 use crate::settings::{self, AppSettings, BindAction, KeyBindings};
 use crate::local;
+use crate::saved_file;
 use crate::script::{self, ScriptExtension, SearchResult};
 use crate::ui_theme::{self, ButtonKind, Icon, Palette};
 use eframe::egui;
@@ -134,28 +135,25 @@ impl Progress {
     }
 
     fn from_path(path: Option<PathBuf>) -> Self {
-        let mut entries = HashMap::new();
-        if let Some(path) = &path {
-            if let Ok(text) = fs::read_to_string(path) {
-                for line in text.lines() {
-                    let parts: Vec<&str> = line.split('\t').collect();
-                    if parts.len() >= 5 {
-                        if let (Ok(page), Ok(total), Ok(at)) = (
-                            parts[2].parse::<usize>(),
-                            parts[3].parse::<usize>(),
-                            parts[4].parse::<u64>(),
-                        ) {
-                            if progress_entry_is_started(page, total) {
-                                entries.insert(
-                                    (parts[0].to_string(), parts[1].to_string()),
-                                    ProgressEntry { page, total, at },
-                                );
-                            }
-                        }
-                    }
-                }
+        let lines = path.as_deref().map(|path| saved_file::read_lines(path, |line| {
+            let parts: Vec<&str> = line.split('\t').collect();
+            if parts.len() < 5 {
+                return None;
             }
-        }
+            Some((
+                (parts[0].to_string(), parts[1].to_string()),
+                ProgressEntry {
+                    page: parts[2].parse().ok()?,
+                    total: parts[3].parse().ok()?,
+                    at: parts[4].parse().ok()?,
+                },
+            ))
+        }));
+        let entries = lines
+            .into_iter()
+            .flatten()
+            .filter(|(_, entry)| progress_entry_is_started(entry.page, entry.total))
+            .collect();
         Self { entries, path }
     }
 
@@ -196,11 +194,7 @@ impl Progress {
         );
         if let Some(path) = &self.path {
             // Page turns are frequent. Reserve the synced replacement for explicit deletions.
-            let save = || -> std::io::Result<()> {
-                if let Some(parent) = path.parent() { fs::create_dir_all(parent)?; }
-                fs::write(path, self.to_text())
-            };
-            if let Err(error) = save() {
+            if let Err(error) = saved_file::replace_unsynced(path, self.to_text()) {
                 eprintln!("Could not save reading progress: {error}");
             }
         }
@@ -244,19 +238,15 @@ fn clean_tsv_field(value: &str) -> String {
 }
 
 fn load_history_meta() -> HashMap<String, HistoryManga> {
-    let mut out = HashMap::new();
     let Some(path) = history_meta_path() else {
-        return out;
+        return HashMap::new();
     };
-    let Ok(text) = fs::read_to_string(path) else {
-        return out;
-    };
-    for line in text.lines() {
+    saved_file::read_lines(&path, |line| {
         let parts: Vec<&str> = line.split('\t').collect();
         if parts.len() < 7 || parts[0].is_empty() {
-            continue;
+            return None;
         }
-        out.insert(
+        Some((
             parts[0].to_string(),
             HistoryManga {
                 source_id: parts[1].to_string(),
@@ -266,9 +256,10 @@ fn load_history_meta() -> HashMap<String, HistoryManga> {
                 description: parts[5].to_string(),
                 source_label: parts[6].to_string(),
             },
-        );
-    }
-    out
+        ))
+    })
+    .into_iter()
+    .collect()
 }
 
 fn save_history_meta(meta: &HashMap<String, HistoryManga>) {
@@ -321,19 +312,15 @@ fn hidden_local_path() -> Option<PathBuf> {
 }
 
 fn load_online_library() -> HashMap<String, LibraryManga> {
-    let mut out = HashMap::new();
     let Some(path) = online_library_path() else {
-        return out;
+        return HashMap::new();
     };
-    let Ok(text) = fs::read_to_string(path) else {
-        return out;
-    };
-    for line in text.lines() {
+    saved_file::read_lines(&path, |line| {
         let parts: Vec<&str> = line.split('\t').collect();
         if parts.len() < 8 || parts[0].is_empty() {
-            continue;
+            return None;
         }
-        out.insert(
+        Some((
             parts[0].to_string(),
             LibraryManga {
                 source_id: parts[1].to_string(),
@@ -354,9 +341,10 @@ fn load_online_library() -> HashMap<String, LibraryManga> {
                     .map(str::to_string)
                     .collect(),
             },
-        );
-    }
-    out
+        ))
+    })
+    .into_iter()
+    .collect()
 }
 
 fn save_online_library(library: &HashMap<String, LibraryManga>) {
@@ -437,29 +425,18 @@ fn apply_update_listing(entry: &mut LibraryManga, chapters: &[String]) {
 }
 
 fn load_hidden_local() -> HashSet<String> {
-    let mut out = HashSet::new();
     let Some(path) = hidden_local_path() else {
-        return out;
+        return HashSet::new();
     };
-    let Ok(text) = fs::read_to_string(path) else {
-        return out;
-    };
-    for line in text.lines() {
-        let name = line.trim();
-        if !name.is_empty() {
-            out.insert(name.to_string());
-        }
-    }
-    out
+    saved_file::read_lines(&path, |line| Some(line.trim().to_string()))
+        .into_iter()
+        .collect()
 }
 
 fn save_hidden_local(hidden: &HashSet<String>) {
     let Some(path) = hidden_local_path() else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     let mut names: Vec<&String> = hidden.iter().collect();
     names.sort();
     let mut out = String::new();
@@ -467,7 +444,9 @@ fn save_hidden_local(hidden: &HashSet<String>) {
         out.push_str(&clean_tsv_field(name));
         out.push('\n');
     }
-    let _ = fs::write(path, out);
+    if let Err(error) = storage::replace(&path, &out) {
+        eprintln!("Cannot save {}: {error}", path.display());
+    }
 }
 
 fn local_paths_file() -> Option<PathBuf> {
@@ -478,16 +457,8 @@ fn load_local_paths() -> Vec<PathBuf> {
     let Some(path) = local_paths_file() else {
         return Vec::new();
     };
-    let Ok(text) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
     let mut out: Vec<PathBuf> = Vec::new();
-    for line in text.lines() {
-        let raw = line.trim_end_matches('\r').trim();
-        if raw.is_empty() {
-            continue;
-        }
-        let path = PathBuf::from(raw);
+    for path in saved_file::read_lines(&path, |line| Some(PathBuf::from(line.trim()))) {
         if !out.iter().any(|existing| same_user_path(existing, &path)) {
             out.push(path);
         }
@@ -499,15 +470,14 @@ fn save_local_paths(paths: &[PathBuf]) {
     let Some(path) = local_paths_file() else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     let mut out = String::new();
     for path in paths {
         out.push_str(&path.to_string_lossy().replace(['\t', '\n', '\r'], " "));
         out.push('\n');
     }
-    let _ = fs::write(path, out);
+    if let Err(error) = storage::replace(&path, &out) {
+        eprintln!("Cannot save {}: {error}", path.display());
+    }
 }
 
 /// Absolute, canonical path for user-added files/folders (strips the Windows `\\?\` prefix).
@@ -849,18 +819,6 @@ struct MangaUi {
     source_label: String,
 }
 
-struct CurrentPage {
-    texture: egui::TextureHandle,
-    size: [usize; 2],
-}
-
-#[cfg(translation)]
-#[derive(Clone)]
-struct TranslatedPageUi {
-    texture: egui::TextureHandle,
-    size: [usize; 2],
-}
-
 /// Maximum number of translated page textures kept in memory.
 #[cfg(translation)]
 const TRANSLATION_CACHE_LIMIT: usize = 8;
@@ -1039,12 +997,12 @@ const MISSING_COVER_RETRY_AFTER_MS: u64 = 60_000;
 const EXTENSION_ICON_CACHE_LIMIT: usize = 160;
 /// Retry delay for extension icon downloads that failed (e.g. temporary network hiccup).
 const EXTENSION_ICON_RETRY_AFTER_MS: u64 = 60_000;
-/// Maximum decoded webtoon page textures kept in memory; older pages keep their dimensions and
-/// are transparently re-decoded when scrolled back into view.
-const WEBTOON_TEXTURE_LIMIT: usize = 6;
 const WEBTOON_ZOOM_MIN: f32 = 0.30;
 const WEBTOON_ZOOM_MAX: f32 = 1.0;
 const WEBTOON_ZOOM_STEP: f32 = 0.05;
+/// Heights of the reader's bars.
+const READER_HEADER: f32 = 54.0;
+const READER_FOOTER: f32 = 50.0;
 const WEBTOON_ZOOM_DEFAULT: f32 = 0.80;
 /// Pixels per second scrolled while a bound scroll-up/down key is held down.
 const KEY_SCROLL_SPEED: f32 = 950.0;
@@ -1052,10 +1010,6 @@ const KEY_SCROLL_SPEED: f32 = 950.0;
 /// thread) so the next image is ready before it scrolls into view.
 const WEBTOON_PREFETCH_AHEAD: f32 = 2000.0;
 const WEBTOON_PREFETCH_BEHIND: f32 = 1200.0;
-const WEBTOON_PREFETCH_MAX_PER_FRAME: usize = 3;
-/// When jumping to a page whose height is still unknown, load this many missing
-/// pages per frame until the target row can be laid out and scrolled to.
-const WEBTOON_JUMP_LOAD_BATCH: usize = 8;
 /// Webtoon page translation is prefetched only this far around the viewport, so a
 /// handful of translated pages stays in cache while scrolling. `AHEAD` covers a
 /// tall webtoon page so the next page can translate while the current one is read.
@@ -1173,11 +1127,15 @@ enum ExtMsg {
 }
 
 mod feeds;
+mod fullscreen;
 mod desktop;
 mod storage;
 mod privacy;
 
 mod packages;
+mod pages;
+mod webtoon;
+use pages::PageTexture;
 use packages::*;
 
 struct ReaderApp {
@@ -1192,7 +1150,7 @@ struct ReaderApp {
     selected_chapter: Option<usize>,
     page: usize,
     page_error: Option<String>,
-    current: Option<CurrentPage>,
+    current: Option<PageTexture>,
     current_key: Option<(usize, usize, usize)>,
     fit_width: bool,
     filter: String,
@@ -1214,6 +1172,7 @@ struct ReaderApp {
     tab: Tab,
     more_page: MorePage,
     reader_open: bool,
+    fullscreen: fullscreen::Fullscreen,
     library_search_open: bool,
     library_sort: LibrarySort,
     dark_theme: bool,
@@ -1267,13 +1226,10 @@ struct ReaderApp {
     suggest_kind: SuggestKind,
     feeds: feeds::Feeds,
     reading_mode: ReadingMode,
-    webtoon_textures: HashMap<usize, (egui::TextureHandle, [usize; 2])>,
-    webtoon_sizes: HashMap<usize, [usize; 2]>,
-    webtoon_pending: HashSet<usize>,
-    webtoon_error: Option<String>,
-    webtoon_focus: usize,
+    webtoon: webtoon::Strip,
     webtoon_zoom: f32,
-    webtoon_session: u64,
+    /// Short message over the page and the time (egui seconds) it disappears.
+    reader_notice: Option<(String, f64)>,
     download_root: PathBuf,
     folder: storage::Folder,
     downloaded: HashMap<(String, String), PathBuf>,
@@ -1287,6 +1243,15 @@ struct ReaderApp {
     download_confirm: Option<DeleteConfirm>,
     online_loading_chapters: Option<usize>,
     loading_pages: Option<(usize, usize)>,
+    page_cache: pages::PageCache,
+    /// Chapter whose page list is being fetched ahead of time.
+    preloading_pages: Option<(usize, usize)>,
+    /// A failed preload is not repeated on every page; opening the chapter asks again.
+    preload_tried: Option<(usize, usize)>,
+    /// The open chapter was read to the end since it was opened.
+    finished_chapter: bool,
+    /// Page shown by the fit-width view, which starts every new page at the top.
+    fit_width_page: Option<(usize, usize, usize)>,
     page_loading: bool,
     page_picker_open: bool,
     page_picker_page: usize,
@@ -1321,7 +1286,7 @@ struct ReaderApp {
     #[cfg(translation)]
     translation_batch_warm: bool,
     #[cfg(translation)]
-    translation_cache: HashMap<crate::translation::TranslationKey, TranslatedPageUi>,
+    translation_cache: HashMap<crate::translation::TranslationKey, PageTexture>,
     #[cfg(translation)]
     translation_order: VecDeque<crate::translation::TranslationKey>,
     #[cfg(translation)]
@@ -1334,8 +1299,6 @@ struct ReaderApp {
     /// Per-chapter progress (keyed by chapter CBZ path + source/target language).
     #[cfg(translation)]
     translation_chapters: HashMap<(PathBuf, String, String), ChapterTranslationUi>,
-    /// Pending page jump in Webtoon mode (0-based page index).
-    webtoon_scroll_to: Option<usize>,
 }
 
 impl ReaderApp {
@@ -1432,6 +1395,7 @@ impl ReaderApp {
             tab: Tab::Library,
             more_page: MorePage::Root,
             reader_open: false,
+            fullscreen: Default::default(),
             library_search_open: false,
             library_sort: saved_sort,
             dark_theme: saved_dark,
@@ -1483,13 +1447,9 @@ impl ReaderApp {
             suggest_kind: SuggestKind::Popular,
             feeds: feeds::Feeds::default(),
             reading_mode: saved_mode,
-            webtoon_textures: HashMap::new(),
-            webtoon_sizes: HashMap::new(),
-            webtoon_pending: HashSet::new(),
-            webtoon_error: None,
-            webtoon_focus: 0,
+            webtoon: webtoon::Strip::default(),
             webtoon_zoom: WEBTOON_ZOOM_DEFAULT,
-            webtoon_session: 0,
+            reader_notice: None,
             download_root,
             folder,
             downloaded: HashMap::new(),
@@ -1502,6 +1462,11 @@ impl ReaderApp {
             download_confirm: None,
             online_loading_chapters: None,
             loading_pages: None,
+            page_cache: pages::PageCache::default(),
+            preloading_pages: None,
+            preload_tried: None,
+            finished_chapter: false,
+            fit_width_page: None,
             page_loading: false,
             page_picker_open: false,
             page_picker_page: 0,
@@ -1541,7 +1506,6 @@ impl ReaderApp {
             webtoon_translation_pages: Vec::new(),
             #[cfg(translation)]
             translation_chapters: HashMap::new(),
-            webtoon_scroll_to: None,
         };
         if !app.folder.unavailable { app.rescan_downloads(); }
         app.reload_library();
@@ -1651,7 +1615,7 @@ impl ReaderApp {
     #[cfg(translation)]
     fn reader_page_index(&self) -> usize {
         if self.reading_mode == ReadingMode::Webtoon {
-            self.webtoon_focus
+            self.webtoon.focus
         } else {
             self.page
         }
@@ -1725,7 +1689,7 @@ impl ReaderApp {
     fn evict_translation_cache(&mut self) {
         while self.translation_cache.len() > TRANSLATION_CACHE_LIMIT {
             let victim = if self.reading_mode == ReadingMode::Webtoon {
-                let focus = self.webtoon_focus;
+                let focus = self.webtoon.focus;
                 let keep = &self.webtoon_translation_pages;
                 let chapter = self.chapter();
                 self.translation_cache
@@ -1843,26 +1807,16 @@ impl ReaderApp {
                     }
                     let size = [page.image.width() as usize, page.image.height() as usize];
                     let color = egui::ColorImage::from_rgb(size, page.image.as_raw());
-                    let texture = ctx.load_texture(
-                        format!("translated-{}-{}-{}", response.id, size[0], size[1]),
-                        color,
-                        egui::TextureOptions::LINEAR,
-                    );
+                    let texture = PageTexture::upload(ctx, "translated-page", color);
                     self.translation_errors.remove(&response.key);
-                    self.translation_cache.insert(
-                        response.key.clone(),
-                        TranslatedPageUi { texture, size },
-                    );
+                    self.translation_cache.insert(response.key.clone(), texture);
                     self.translation_order.push_back(response.key.clone());
                     self.evict_translation_cache();
                     if self.reading_mode != ReadingMode::Webtoon
                         && self.current_translation_key().as_ref() == Some(&response.key)
                     {
                         if let Some(cached) = self.translation_cache.get(&response.key) {
-                            self.current = Some(CurrentPage {
-                                texture: cached.texture.clone(),
-                                size: cached.size,
-                            });
+                            self.current = Some(cached.clone());
                             self.current_key = self.page_ui_key();
                             self.page_loading = false;
                             self.page_error = None;
@@ -1921,10 +1875,7 @@ impl ReaderApp {
             return;
         }
         if let Some(cached) = self.translation_cache.get(&key).cloned() {
-            self.current = Some(CurrentPage {
-                texture: cached.texture,
-                size: cached.size,
-            });
+            self.current = Some(cached);
             self.current_key = self.page_ui_key();
             self.page_loading = false;
             self.page_error = None;
@@ -2591,8 +2542,10 @@ impl ReaderApp {
     }
 
     fn poll_extensions(&mut self, ctx: &egui::Context) {
+        let mut listed = false;
         while let Ok(message) = self.ext_rx.try_recv() {
             touch_ui_activity();
+            listed |= matches!(message, ExtMsg::ChaptersDone { .. });
             match message {
                 ExtMsg::StoreFetched { url, result } => {
                     match result {
@@ -2927,6 +2880,9 @@ impl ReaderApp {
                     if self.loading_pages == Some((manga_idx, chapter_idx)) {
                         self.loading_pages = None;
                     }
+                    if self.preloading_pages == Some((manga_idx, chapter_idx)) {
+                        self.preloading_pages = None;
+                    }
                     let is_selected = self.selected_manga == Some(manga_idx)
                         && self.selected_chapter == Some(chapter_idx);
                     match result {
@@ -2940,7 +2896,8 @@ impl ReaderApp {
                                 .and_then(|chapters| chapters.get_mut(chapter_idx))
                             {
                                 chapter.pages = urls.into_iter().map(PageRef::Remote).collect();
-                                chapter.pages_loaded = true;
+                                // An empty answer is asked for again the next time.
+                                chapter.pages_loaded = !chapter.pages.is_empty();
                                 chapter.error = None;
                                 total = chapter.pages.len();
                                 chapter_name = chapter.name.clone();
@@ -2956,29 +2913,17 @@ impl ReaderApp {
                                     if self.reading_mode == ReadingMode::Webtoon {
                                         self.current = None;
                                         self.current_key = None;
-                                        self.webtoon_textures.clear();
-                                        self.webtoon_sizes.clear();
-                                        self.webtoon_pending.clear();
-                                        self.webtoon_error = None;
-                                        self.webtoon_focus = 0;
-                                        self.webtoon_session += 1;
-                                        self.webtoon_request_page(ctx, 0);
+                                        self.webtoon.open(self.page);
                                     } else {
                                         self.load_page(ctx);
                                     }
                                 }
+                            } else if self.reader_open && self.reading_mode != ReadingMode::Webtoon {
+                                self.load_neighbours(ctx);
                             }
                         }
                         Err(error) => {
-                            if let Some(chapter) = self
-                                .mangas
-                                .get_mut(manga_idx)
-                                .and_then(|manga| manga.chapters.as_mut())
-                                .and_then(|chapters| chapters.get_mut(chapter_idx))
-                            {
-                                chapter.pages_loaded = true;
-                                chapter.error = Some(error.clone());
-                            }
+                            // The chapter stays unloaded, so opening it again retries.
                             if is_selected {
                                 self.current = None;
                                 self.current_key = None;
@@ -2997,19 +2942,9 @@ impl ReaderApp {
                     let selected = self.selected_manga == Some(manga_idx)
                         && self.selected_chapter == Some(chapter_idx);
                     if selected && self.reader_open && self.reading_mode == ReadingMode::Webtoon {
-                        self.webtoon_pending.remove(&page);
-                        match result {
-                            Ok(bitmap) => {
-                                let (texture, size) = page_texture_from_bitmap(ctx, key, bitmap);
-                                self.webtoon_store_texture(page, texture, size);
-                                self.webtoon_error = None;
-                            }
-                            Err(error) => {
-                                self.webtoon_error = Some(error);
-                            }
-                        }
-                    } else if self.current_key == Some(key) && selected && self.page == page {
-                        self.set_page_image(ctx, key, result);
+                        self.webtoon_page_fetched(ctx, page, result);
+                    } else {
+                        self.paged_page_fetched(ctx, key, result);
                     }
                 }
                 ExtMsg::UpdatesProgress { done, total } => {
@@ -3253,6 +3188,9 @@ impl ReaderApp {
                     }
                 }
             }
+        }
+        if listed {
+            self.adopt_old_downloads();
         }
     }
 
@@ -4413,7 +4351,6 @@ impl ReaderApp {
             .online_url
             .clone()
             .filter(|_| !chapter.pages_loaded && error.is_none());
-        let online_memo = chapter.online_memo.clone();
         #[cfg(translation)]
         let chapter_downloadable =
             chapter.path.starts_with(&self.download_root) && !chapter.pages.is_empty();
@@ -4450,50 +4387,28 @@ impl ReaderApp {
             self.translation_enabled = enable_translation;
         }
         self.page_picker_open = false;
-        self.webtoon_scroll_to = None;
+        self.reader_notice = None;
         self.selected_chapter = Some(index);
         self.reader_open = true;
-        self.webtoon_textures.clear();
-        self.webtoon_sizes.clear();
-        self.webtoon_pending.clear();
-        self.webtoon_error = None;
-        self.webtoon_focus = 0;
-        self.webtoon_session += 1;
+        self.preload_tried = None;
+        self.finished_chapter = page == pages::LAST_PAGE
+            && self.progress.get(&manga_name, &chapter_name).is_some_and(progress_is_completed);
+        self.webtoon.open(page);
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
             "{chapter_name} - {manga_name} | mihon-rs"
         )));
-        if let Some(url) = online_url {
+        if online_url.is_some() {
             self.page = page;
             self.current = None;
             self.current_key = None;
             self.page_error = None;
             self.page_loading = false;
-            let source_id = self.mangas[manga_idx]
-                .online_source
-                .clone()
-                .unwrap_or_default();
-            let source = self
-                .online_sources
-                .iter()
-                .find(|source| source.id == source_id)
-                .cloned();
-            let pages_name = chapter_name.clone();
-            if self.loading_pages != Some((manga_idx, index)) {
-                self.loading_pages = Some((manga_idx, index));
-                let tx = self.ext_tx.clone();
-                let ctx2 = ctx.clone();
-                thread::spawn(move || {
-                    let result = match source {
-                        Some(source) => online_pages(&source, &url, &pages_name, &online_memo),
-                        None => Err(crate::trf!("'{source_id}' çevrimiçi kaynağı kullanılamıyor", "Online source '{source_id}' is unavailable")),
-                    };
-                    let _ = tx.send(ExtMsg::PagesDone {
-                        manga_idx,
-                        chapter_idx: index,
-                        result,
-                    });
-                    ctx2.request_repaint();
-                });
+            let target = (manga_idx, index);
+            let requested =
+                self.loading_pages == Some(target) || self.preloading_pages == Some(target);
+            self.loading_pages = Some(target);
+            if !requested {
+                self.spawn_page_list(ctx, target);
             }
             return;
         }
@@ -4513,7 +4428,7 @@ impl ReaderApp {
         self.current_key = None;
         if self.reading_mode == ReadingMode::Webtoon {
             self.current = None;
-            self.webtoon_request_page(ctx, 0);
+            self.webtoon.open(self.page);
         } else {
             self.load_page(ctx);
         }
@@ -4549,13 +4464,11 @@ impl ReaderApp {
         if let Some(tkey) = &translation_key {
             if let Some(cached) = self.translation_cache.get(tkey).cloned() {
                 self.current_key = Some(key);
-                self.current = Some(CurrentPage {
-                    texture: cached.texture,
-                    size: cached.size,
-                });
+                self.current = Some(cached);
                 self.page_loading = false;
                 self.page_error = None;
                 self.translation_shown = Some(tkey.clone());
+                self.load_neighbours(ctx);
                 return;
             }
         }
@@ -4563,39 +4476,19 @@ impl ReaderApp {
             return;
         }
         self.current_key = Some(key);
-        self.current = None;
         self.page_error = None;
+        let cached = self.show_cached_page(key);
         #[cfg(translation)]
         {
             self.translation_shown = None;
-        }
-        match page_ref {
-            PageRef::Local(page_name) => {
-                #[cfg(translation)]
-                if let Some(tkey) = translation_key {
-                    self.request_translation(ctx, tkey);
-                }
-                self.page_loading = true;
-                let tx = self.ext_tx.clone();
-                let ctx2 = ctx.clone();
-                let (manga_idx, chapter_idx, page) = key;
-                thread::spawn(move || {
-                    let result = local::read_page(&chapter_path, &page_name)
-                        .and_then(|bytes| decode_page_bitmap(&bytes));
-                    let _ = tx.send(ExtMsg::PageFetched {
-                        manga_idx,
-                        chapter_idx,
-                        page,
-                        result,
-                    });
-                    ctx2.request_repaint();
-                });
-            }
-            PageRef::Remote(_) => {
-                self.page_loading = true;
-                self.spawn_page_fetch(ctx, key, page_ref);
+            if let Some(tkey) = translation_key {
+                self.request_translation(ctx, tkey);
             }
         }
+        if !cached {
+            self.start_page_load(ctx, key);
+        }
+        self.load_neighbours(ctx);
     }
 
     fn spawn_page_fetch(
@@ -4656,105 +4549,12 @@ impl ReaderApp {
         });
     }
 
-    fn webtoon_request_page(&mut self, ctx: &egui::Context, page: usize) {
-        let (Some(manga_idx), Some(chapter_idx)) = (self.selected_manga, self.selected_chapter)
-        else {
-            return;
-        };
-        let total = self.chapter().map_or(0, |chapter| chapter.pages.len());
-        if page >= total
-            || self.webtoon_textures.contains_key(&page)
-            || self.webtoon_pending.contains(&page)
-        {
-            return;
-        }
-        let Some(page_ref) = self
-            .chapter_at(chapter_idx)
-            .and_then(|chapter| chapter.pages.get(page))
-            .cloned()
-        else {
-            return;
-        };
-        self.webtoon_error = None;
-        match page_ref {
-            PageRef::Local(page_name) => {
-                let path = self
-                    .chapter_at(chapter_idx)
-                    .map(|chapter| chapter.path.clone())
-                    .unwrap_or_default();
-                self.webtoon_pending.insert(page);
-                let tx = self.ext_tx.clone();
-                let ctx2 = ctx.clone();
-                thread::spawn(move || {
-                    let result = local::read_page(&path, &page_name)
-                        .and_then(|bytes| decode_page_bitmap(&bytes));
-                    let _ = tx.send(ExtMsg::PageFetched {
-                        manga_idx,
-                        chapter_idx,
-                        page,
-                        result,
-                    });
-                    ctx2.request_repaint();
-                });
-            }
-            PageRef::Remote(_) => {
-                self.webtoon_pending.insert(page);
-                self.spawn_page_fetch(ctx, (manga_idx, chapter_idx, page), page_ref);
-            }
-        }
-    }
-
-    /// Saves reading progress when the webtoon viewport actually moves to another page; merely
-    /// opening a chapter does not create a progress entry.
-    fn record_webtoon_progress(&mut self, page: usize) {
-        let (Some(manga_idx), Some(chapter_idx)) = (self.selected_manga, self.selected_chapter)
-        else {
-            return;
-        };
-        let total = self.chapter().map_or(0, |chapter| chapter.pages.len());
-        if total == 0 {
-            return;
-        }
-        let page = page.min(total - 1);
-        self.page = page;
-        let manga_name = self.mangas[manga_idx].name.clone();
-        let chapter_name = self
-            .chapter_at(chapter_idx)
-            .map(|chapter| chapter.name.clone())
-            .unwrap_or_default();
-        if progress_entry_is_started(page, total) {
-            self.remember_source(manga_idx);
-            self.progress.set(&manga_name, &chapter_name, page, total);
-        }
-    }
-
-    fn webtoon_store_texture(&mut self, page: usize, texture: egui::TextureHandle, size: [usize; 2]) {
-        self.webtoon_sizes.insert(page, size);
-        self.webtoon_textures.insert(page, (texture, size));
-        // Keep only a small window of decoded pages around the visible one; dimensions stay in
-        // `webtoon_sizes` so the scroll layout is stable and evicted pages can be re-decoded.
-        while self.webtoon_textures.len() > WEBTOON_TEXTURE_LIMIT {
-            let focus = self.webtoon_focus;
-            let victim = self
-                .webtoon_textures
-                .keys()
-                .copied()
-                .filter(|&index| index != page)
-                .max_by_key(|&index| (index.abs_diff(focus), u8::from(index < focus)));
-            let Some(victim) = victim else {
-                break;
-            };
-            self.webtoon_textures.remove(&victim);
-        }
-    }
-
     fn set_reading_mode(&mut self, ctx: &egui::Context, mode: ReadingMode) {
         if self.reading_mode == mode {
             return;
         }
         self.reading_mode = mode;
         self.page_picker_open = false;
-        self.webtoon_scroll_to = None;
         self.settings.reader_mode = match mode {
             ReadingMode::Ltr => settings::ReaderModeSetting::Ltr,
             ReadingMode::Rtl => settings::ReaderModeSetting::Rtl,
@@ -4768,12 +4568,8 @@ impl ReaderApp {
             self.translation_shown = None;
             self.webtoon_translation_pages.clear();
         }
-        self.webtoon_textures.clear();
-        self.webtoon_sizes.clear();
-        self.webtoon_pending.clear();
-        self.webtoon_error = None;
-        self.webtoon_focus = 0;
-        self.webtoon_session += 1;
+        self.webtoon.open(self.page);
+        self.page_cache.clear();
         let total = self.chapter().map_or(0, |chapter| chapter.pages.len());
         if total == 0 {
             return;
@@ -4791,7 +4587,6 @@ impl ReaderApp {
             ReadingMode::Webtoon => {
                 self.current = None;
                 self.current_key = None;
-                self.webtoon_request_page(ctx, 0);
             }
             ReadingMode::Ltr | ReadingMode::Rtl => {
                 self.current = None;
@@ -4812,37 +4607,24 @@ impl ReaderApp {
         }
     }
 
-    fn set_page_image(
-        &mut self,
-        ctx: &egui::Context,
-        key: (usize, usize, usize),
-        result: Result<egui::ColorImage, String>,
-    ) {
-        self.page_loading = false;
-        if self.current_key != Some(key) {
-            return;
-        }
+    fn set_page_image(&mut self, key: (usize, usize, usize)) {
         #[cfg(translation)]
         if self.translation_enabled {
             if let Some(tkey) = self.current_translation_key() {
                 if self.translation_cache.contains_key(&tkey) {
+                    self.page_loading = false;
                     return;
                 }
             }
         }
-        match result {
-            Ok(bitmap) => {
-                let (texture, size) = page_texture_from_bitmap(ctx, key, bitmap);
-                self.current = Some(CurrentPage { texture, size });
-                self.page_error = None;
-            }
-            Err(error) => self.page_error = Some(error),
+        if self.show_cached_page(key) {
+            self.page_error = None;
         }
     }
 
     fn reader_current_page_index(&self) -> usize {
         if self.reading_mode == ReadingMode::Webtoon {
-            self.webtoon_focus
+            self.webtoon.focus
         } else {
             self.page
         }
@@ -4854,7 +4636,7 @@ impl ReaderApp {
             return;
         }
         if self.reading_mode == ReadingMode::Webtoon {
-            self.webtoon_scroll_to = Some(page);
+            self.webtoon_jump(page);
             ctx.request_repaint();
         } else {
             self.show_page(ctx, page);
@@ -4862,28 +4644,13 @@ impl ReaderApp {
     }
 
     fn show_page(&mut self, ctx: &egui::Context, page: usize) {
-        let Some(chapter) = self.chapter() else {
-            return;
-        };
-        let total = chapter.pages.len();
+        let total = self.chapter().map_or(0, |chapter| chapter.pages.len());
         if page >= total {
             return;
         }
-        let Some(manga_idx) = self.selected_manga else {
-            return;
-        };
-        let Some(chapter_idx) = self.selected_chapter else {
-            return;
-        };
-        let manga_name = self.mangas[manga_idx].name.clone();
-        let chapter_name = chapter.name.clone();
         self.page = page;
-        if progress_entry_is_started(page, total) {
-            self.remember_source(manga_idx);
-            self.progress.set(&manga_name, &chapter_name, page, total);
-        }
+        self.record_progress(page, total);
         self.load_page(ctx);
-        let _ = chapter_idx;
     }
 
     fn next_page(&mut self, ctx: &egui::Context) {
@@ -4891,13 +4658,46 @@ impl ReaderApp {
         if self.page + 1 < total {
             self.show_page(ctx, self.page + 1);
         } else {
+            if total == 1 && self.current.is_some() {
+                // There is no page turn to record, so moving on is what finishes it.
+                self.record_progress(self.page, total);
+            }
+            self.next_chapter_or_notice(ctx);
+        }
+    }
+
+    fn next_chapter_or_notice(&mut self, ctx: &egui::Context) {
+        if self.selected_chapter.is_some_and(|index| self.chapter_at(index + 1).is_some()) {
             self.jump_chapter(ctx, 1);
+        } else {
+            self.reader_notice = Some((no_newer_chapters(), ctx.input(|i| i.time) + 2.5));
         }
     }
 
     fn prev_page(&mut self, ctx: &egui::Context) {
         if self.page > 0 {
             self.show_page(ctx, self.page - 1);
+        } else if let Some(previous) = self.selected_chapter.and_then(|index| index.checked_sub(1)) {
+            self.open_chapter(ctx, previous, pages::LAST_PAGE);
+        }
+    }
+
+    fn record_progress(&mut self, page: usize, total: usize) {
+        let (Some(manga_idx), Some(chapter_name)) =
+            (self.selected_manga, self.chapter().map(|chapter| chapter.name.clone()))
+        else {
+            return;
+        };
+        if page + 1 >= total {
+            self.finished_chapter = true;
+        } else if self.finished_chapter {
+            // Looking back through a chapter that was just finished keeps it read.
+            return;
+        }
+        if progress_entry_is_started(page, total) {
+            let manga_name = self.mangas[manga_idx].name.clone();
+            self.remember_source(manga_idx);
+            self.progress.set(&manga_name, &chapter_name, page, total);
         }
     }
 
@@ -4910,16 +4710,15 @@ impl ReaderApp {
             return;
         }
         let target = target as usize;
-        let Some(target_chapter) = self.chapter_at(target) else {
+        if self.chapter_at(target).is_none() {
             return;
-        };
-        let pages = target_chapter.pages.len();
+        }
         // Webtoon (and fit-width) chapters open at the top in both directions; only paged
         // reading enters a previous chapter at its last page.
         let page = if self.reading_mode == ReadingMode::Webtoon || self.fit_width {
             0
         } else if dir < 0 {
-            pages.saturating_sub(1)
+            pages::LAST_PAGE
         } else {
             0
         };
@@ -6410,9 +6209,16 @@ impl ReaderApp {
         if ctx.memory(|m| m.focused()).is_some() {
             return;
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.reader_open = false;
+        if ctx.input(|i| settings::pressed_once(i, egui::Key::Escape)) {
+            if self.fullscreen.on {
+                self.set_fullscreen(ctx, false);
+            } else {
+                self.reader_open = false;
+            }
             return;
+        }
+        if ctx.input(|i| settings::pressed_once(i, egui::Key::F11)) && !self.settings.key_bindings.owns_key(egui::Key::F11) {
+            self.set_fullscreen(ctx, !self.fullscreen.on);
         }
         let (next_ch, prev_ch) = ctx.input(|i| {
             (
@@ -6448,9 +6254,11 @@ impl ReaderApp {
             if (zoom_factor - 1.0).abs() > 0.001 {
                 self.webtoon_zoom_factor(zoom_factor);
             }
+            self.webtoon_keys(ctx);
             return;
         }
         let bindings = self.settings.key_bindings.clone();
+        let last_page = self.page.saturating_add(1) >= self.chapter().map_or(0, |c| c.pages.len());
         let (
             right,
             left,
@@ -6464,12 +6272,13 @@ impl ReaderApp {
             scroll_up_pressed,
         ) = ctx.input(|i| {
             let free = |key: egui::Key| !bindings.owns_key(key);
+            let turn = |key| if last_page { settings::pressed_once(i, key) } else { i.key_pressed(key) };
             (
-                i.key_pressed(egui::Key::ArrowRight) && free(egui::Key::ArrowRight),
-                i.key_pressed(egui::Key::ArrowLeft) && free(egui::Key::ArrowLeft),
-                i.key_pressed(egui::Key::PageDown) && free(egui::Key::PageDown),
+                turn(egui::Key::ArrowRight) && free(egui::Key::ArrowRight),
+                turn(egui::Key::ArrowLeft) && free(egui::Key::ArrowLeft),
+                turn(egui::Key::PageDown) && free(egui::Key::PageDown),
                 i.key_pressed(egui::Key::PageUp) && free(egui::Key::PageUp),
-                i.key_pressed(egui::Key::Space) && free(egui::Key::Space),
+                turn(egui::Key::Space) && free(egui::Key::Space),
                 i.key_pressed(egui::Key::Home) && free(egui::Key::Home),
                 i.key_pressed(egui::Key::End) && free(egui::Key::End),
                 i.key_pressed(egui::Key::F) && free(egui::Key::F),
@@ -11107,6 +10916,26 @@ impl ReaderApp {
 
     // ==================================================================== Reader
 
+    fn reader_header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, pal: &Palette) {
+        let rect = ui.max_rect();
+        ui_theme::paint_hairline(ui.painter(), rect.left_bottom(), rect.right_bottom(), pal);
+        if self.settings.desktop {
+            self.desktop_reader_header(ui, ctx, pal);
+        } else {
+            self.reader_top_bar_ui(ui, ctx);
+        }
+    }
+
+    fn reader_footer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, pal: &Palette) {
+        let rect = ui.max_rect();
+        ui_theme::paint_hairline(ui.painter(), rect.left_top(), rect.right_top(), pal);
+        if self.settings.desktop {
+            self.desktop_reader_tools(ui, ctx, pal);
+        } else {
+            self.reader_bottom_bar_ui(ui, ctx);
+        }
+    }
+
     fn reader_top_bar_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let pal = Palette::mihon_dark();
         let chapter_title = self
@@ -11197,6 +11026,7 @@ impl ReaderApp {
                 if ui_theme::icon_button(ui, &pal, Icon::Close, crate::i18n::t("Okuyucuyu kapat (Esc)")).clicked() {
                     close = true;
                 }
+                self.fullscreen_button(ui, ctx, &pal);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.add_space(8.0);
                     if ui_theme::icon_button(ui, &pal, Icon::Back, crate::i18n::t("Geri (Esc)")).clicked() {
@@ -11204,6 +11034,7 @@ impl ReaderApp {
                     }
                     ui.add_space(4.0);
                     ui.vertical(|ui| {
+                        ui.add_space(8.0);
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(if chapter_title.is_empty() {
@@ -11362,373 +11193,37 @@ impl ReaderApp {
         }
     }
 
+    fn reader_pal(&self) -> Palette {
+        if self.settings.desktop {
+            desktop::reader_palette(&self.settings)
+        } else {
+            Palette::mihon_dark()
+        }
+    }
+
+    fn reader_notice_ui(&mut self, ui: &egui::Ui) {
+        let Some((text, until)) = &self.reader_notice else { return };
+        let left = until - ui.input(|i| i.time);
+        if left <= 0.0 {
+            self.reader_notice = None;
+            return;
+        }
+        let pal = self.reader_pal();
+        reader_status_overlay(ui, &pal, text, pal.on_surface);
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left));
+    }
+
     fn reader_pages_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut nav = 0;
         let avail = ui.available_size();
         if self.reading_mode == ReadingMode::Webtoon {
-            let pal = Palette::mihon_dark();
-            let total = self.chapter().map_or(0, |c| c.pages.len());
-            if total == 0 {
-                let (message, color) = if self.loading_pages.is_some() {
-                    (crate::i18n::t("Sayfalar yükleniyor...").to_string(), pal.on_surface_variant)
-                } else if let Some(error) = &self.page_error {
-                    (error.clone(), pal.error)
-                } else {
-                    (
-                        crate::i18n::t("Webtoon sayfaları hazırlanıyor...").to_string(),
-                        pal.on_surface_variant,
-                    )
-                };
-                ui.vertical_centered(|ui| {
-                    ui.add_space((avail.y * 0.40).max(0.0));
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(message)
-                                .font(ui_theme::font_medium(16.0))
-                                .color(color),
-                        )
-                        .wrap(),
-                    );
-                });
-                return;
-            }
-            let key_scroll = ctx.input(|i| {
-                let bindings = &self.settings.key_bindings;
-                let mut direction = 0.0f32;
-                if bindings.any_down(i, BindAction::ScrollDown) {
-                    direction += 1.0;
-                }
-                if bindings.any_down(i, BindAction::ScrollUp) {
-                    direction -= 1.0;
-                }
-                direction * KEY_SCROLL_SPEED * i.stable_dt.clamp(0.001, 0.05)
-            });
-            if key_scroll != 0.0 {
-                ctx.request_repaint();
-            }
-            let mut request_pages: Vec<usize> = Vec::new();
-            #[cfg(translation)]
-            let mut translation_candidates: Vec<(f32, usize)> = Vec::new();
-            #[cfg(translation)]
-            let translation_keys: Vec<Option<crate::translation::TranslationKey>> =
-                if self.translation_enabled {
-                    self.chapter()
-                        .filter(|chapter| chapter.path.starts_with(&self.download_root))
-                        .map(|chapter| {
-                            chapter
-                                .pages
-                                .iter()
-                                .map(|page_ref| match page_ref {
-                                    PageRef::Local(page_name) => {
-                                        Some(self.translation_key_for_page(&chapter.path, page_name))
-                                    }
-                                    PageRef::Remote(_) => None,
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-            #[cfg(translation)]
-            let translations = &self.translation_cache;
-            let textures = &self.webtoon_textures;
-            let sizes = &self.webtoon_sizes;
-            let pending = &self.webtoon_pending;
-            let webtoon_error = self.webtoon_error.clone();
-            let zoom = self.webtoon_zoom;
-            let session = self.webtoon_session;
-            let jump_target = self.webtoon_scroll_to.map(|page| page.min(total - 1));
-            let jump_ready = jump_target
-                .filter(|&target| (0..=target).all(|page| self.webtoon_sizes.contains_key(&page)));
-            let mut first_visible: Option<usize> = None;
-            let mut next_unknown = total;
-            egui::ScrollArea::vertical()
-                .id_salt(("reader_webtoon_scroll", session))
-                .auto_shrink([false, false])
-                .animated(false)
-                .show_viewport(ui, |ui, viewport| {
-                    if key_scroll != 0.0 {
-                        ui.scroll_with_delta_animation(
-                            egui::vec2(0.0, -key_scroll),
-                            egui::style::ScrollAnimation::none(),
-                        );
-                    }
-                    // Consecutive webtoon pages must touch without any gap.
-                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-                    let full_w = ui.available_width().max(100.0);
-                    let width = (full_w * zoom).clamp(80.0, full_w);
-                    let x_off = ((full_w - width) * 0.5).max(0.0);
-                    let prefetch_top = viewport.min.y - WEBTOON_PREFETCH_BEHIND;
-                    let prefetch_bottom = viewport.max.y + WEBTOON_PREFETCH_AHEAD;
-                    let mut content_y = 0.0f32;
-                    let mut known = 0usize;
-                    while known < total {
-                        let Some(&size) = sizes.get(&known) else {
-                            break;
-                        };
-                        let [w, h] = size;
-                        let height = (h as f32 * width / (w.max(1) as f32)).ceil().max(1.0);
-                        let (row_rect, _) = ui.allocate_exact_size(
-                            egui::vec2(full_w, height),
-                            egui::Sense::hover(),
-                        );
-                        // `viewport` is relative to the content, while `row_rect` is in screen
-                        // coordinates, so visibility is computed from our own content cursor.
-                        let row_top = content_y;
-                        let row_bottom = content_y + height;
-                        content_y = row_bottom;
-                        let visible =
-                            row_bottom > viewport.min.y && row_top < viewport.max.y;
-                        if visible && first_visible.is_none() {
-                            first_visible = Some(known);
-                        }
-                        if Some(known) == jump_ready {
-                            // Shift past the page boundary (and the ScrollArea's outer
-                            // item spacing) so the target page becomes the focused page.
-                            let target_rect = row_rect.translate(egui::vec2(0.0, 6.0));
-                            ui.scroll_to_rect(target_rect, Some(egui::Align::TOP));
-                        }
-                        #[cfg(translation)]
-                        if !translation_keys.is_empty() {
-                            let ahead = (row_top - viewport.max.y).max(0.0);
-                            let behind = (viewport.min.y - row_bottom).max(0.0);
-                            if ahead <= WEBTOON_TRANSLATE_AHEAD
-                                && behind <= WEBTOON_TRANSLATE_BEHIND
-                            {
-                                translation_candidates.push((ahead.max(behind), known));
-                            }
-                        }
-                        // Overlap adjacent pages by a fraction of a pixel to hide any
-                        // anti-aliasing seam between two quads.
-                        let overlap = if known > 0 { 0.6 } else { 0.0 };
-                        let img_rect = egui::Rect::from_min_max(
-                            egui::pos2(row_rect.left() + x_off, row_rect.top() - overlap),
-                            egui::pos2(
-                                row_rect.left() + x_off + width,
-                                row_rect.bottom() + 0.6,
-                            ),
-                        );
-                        #[cfg(translation)]
-                        let translated_texture: Option<egui::TextureId> = translation_keys
-                            .get(known)
-                            .and_then(|key| key.as_ref())
-                            .and_then(|key| translations.get(key))
-                            .map(|page| page.texture.id());
-                        #[cfg(not(translation))]
-                        let translated_texture: Option<egui::TextureId> = None;
-                        if let Some(texture_id) = translated_texture
-                            .or_else(|| textures.get(&known).map(|(texture, _)| texture.id()))
-                        {
-                            if visible {
-                                ui.painter().image(
-                                    texture_id,
-                                    img_rect,
-                                    egui::Rect::from_min_max(
-                                        egui::pos2(0.0, 0.0),
-                                        egui::pos2(1.0, 1.0),
-                                    ),
-                                    egui::Color32::WHITE,
-                                );
-                            }
-                        } else {
-                            if visible {
-                                // Decoded texture is not ready yet (or was evicted to bound
-                                // memory); only visible pages draw a placeholder.
-                                ui.painter().rect_filled(
-                                    img_rect,
-                                    egui::Rounding::same(6.0),
-                                    egui::Color32::from_rgb(18, 18, 22),
-                                );
-                                let label = if pending.contains(&known) {
-                                    crate::trf!("Sayfa {} yükleniyor...", "Loading page {}...", known + 1)
-                                } else {
-                                    crate::trf!("Sayfa {}", "Page {}", known + 1)
-                                };
-                                ui.painter().text(
-                                    img_rect.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    label,
-                                    ui_theme::font_regular(13.0),
-                                    pal.on_surface_variant,
-                                );
-                            }
-                            if webtoon_error.is_none()
-                                && !pending.contains(&known)
-                                && row_top <= prefetch_bottom
-                                && row_bottom >= prefetch_top
-                                && request_pages.len() < WEBTOON_PREFETCH_MAX_PER_FRAME
-                            {
-                                request_pages.push(known);
-                            }
-                        }
-                        known += 1;
-                    }
-                    next_unknown = known;
-                    if known < total {
-                        let (prect, prect_resp) = ui.allocate_exact_size(
-                            egui::vec2(full_w, 360.0),
-                            egui::Sense::click(),
-                        );
-                        let prect_top = content_y;
-                        let prect_bottom = prect_top + 360.0;
-                        let prect_visible =
-                            prect_bottom >= viewport.min.y && prect_top <= viewport.max.y;
-                        #[cfg(translation)]
-                        if !translation_keys.is_empty() {
-                            // The next page can be translated before its original image (and
-                            // therefore its height) is fetched; useful for tall webtoon pages.
-                            let ahead = (prect_top - viewport.max.y).max(0.0);
-                            if ahead <= WEBTOON_TRANSLATE_AHEAD {
-                                translation_candidates.push((ahead, known));
-                            }
-                        }
-                        if let Some(error) = &webtoon_error {
-                            if prect_visible {
-                                ui.painter().text(
-                                    prect.center() + egui::vec2(0.0, -12.0),
-                                    egui::Align2::CENTER_CENTER,
-                                    error.clone(),
-                                    ui_theme::font_regular(14.0),
-                                    pal.error,
-                                );
-                                ui.painter().text(
-                                    prect.center() + egui::vec2(0.0, 12.0),
-                                    egui::Align2::CENTER_CENTER,
-                                    crate::i18n::t("Yeniden denemek için dokunun"),
-                                    ui_theme::font_regular(12.0),
-                                    pal.on_surface_variant,
-                                );
-                            }
-                            if prect_resp.clicked() {
-                                request_pages.clear();
-                                request_pages.push(known);
-                            }
-                        } else {
-                            if prect_visible {
-                                let msg = if pending.contains(&known) {
-                                    crate::trf!("Sayfa {} yükleniyor...", "Loading page {}...", known + 1)
-                                } else {
-                                    crate::trf!("Sayfa {} sırada...", "Page {} queued...", known + 1)
-                                };
-                                ui.painter().text(
-                                    prect.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    msg,
-                                    ui_theme::font_regular(14.0),
-                                    pal.on_surface_variant,
-                                );
-                            }
-                            if !pending.contains(&known)
-                                && prect_top <= prefetch_bottom
-                                && request_pages.len() < WEBTOON_PREFETCH_MAX_PER_FRAME
-                            {
-                                request_pages.push(known);
-                            }
-                        }
-                    } else {
-                        ui.add_space(24.0);
-                    }
-                });
-            if let Some(focus) = first_visible {
-                let previous_focus = self.webtoon_focus;
-                self.webtoon_focus = focus;
-                if focus != previous_focus {
-                    self.record_webtoon_progress(focus);
-                }
-            }
-            if let Some(target) = jump_ready {
-                self.webtoon_scroll_to = None;
-                self.webtoon_focus = target;
-                self.record_webtoon_progress(target);
-                ctx.request_repaint();
-            }
-            for page in request_pages {
-                self.webtoon_request_page(ctx, page);
-            }
-            if jump_ready.is_none() {
-                if let Some(target) = jump_target {
-                    if self.webtoon_error.is_none() {
-                        let mut missing = 0usize;
-                        for page in next_unknown..=target {
-                            if self.webtoon_sizes.contains_key(&page) {
-                                continue;
-                            }
-                            missing += 1;
-                            if !self.webtoon_pending.contains(&page) {
-                                self.webtoon_request_page(ctx, page);
-                            }
-                            if missing >= WEBTOON_JUMP_LOAD_BATCH {
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-            #[cfg(translation)]
-            {
-                translation_candidates.sort_by(|a, b| {
-                    a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1))
-                });
-                translation_candidates.truncate(WEBTOON_TRANSLATE_NEAR_PAGES);
-                self.webtoon_translation_pages = if translation_keys.is_empty() {
-                    Vec::new()
-                } else {
-                    translation_candidates.iter().map(|&(_, page)| page).collect()
-                };
-                if !translation_keys.is_empty() {
-                    for &(_, page) in &translation_candidates {
-                        if self.translation_pending.len() >= WEBTOON_TRANSLATE_MAX_PENDING {
-                            break;
-                        }
-                        self.request_webtoon_page_translation(ctx, page);
-                    }
-                }
-                if self.translation_enabled && self.webtoon_scroll_to.is_none() {
-                    let status: Option<(String, egui::Color32)> =
-                        match self.current_translation_key() {
-                            Some(key) => {
-                                if let Some(error) = self.translation_errors.get(&key) {
-                                    Some((error.clone(), pal.error))
-                                } else {
-                                    let any_pending = self.chapter().is_some_and(|chapter| {
-                                        self.translation_pending_keys.iter().any(|key| {
-                                            key.chapter_path == chapter.path
-                                        })
-                                    });
-                                    any_pending.then(|| {
-                                        (
-                                            crate::trf!("Çevriliyor…", "Translating…"),
-                                            pal.on_surface_variant,
-                                        )
-                                    })
-                                }
-                            }
-                            None => None,
-                        };
-                    if let Some((text, color)) = status {
-                        reader_status_overlay(ui, &pal, &text, color);
-                    }
-                }
-            }
-            if let Some(target) = self.webtoon_scroll_to {
-                let (text, color) = if let Some(error) = &self.webtoon_error {
-                    (error.clone(), pal.error)
-                } else {
-                    (
-                        crate::trf!("Sayfa {} hazırlanıyor…", "Preparing page {}…", target + 1),
-                        pal.on_surface_variant,
-                    )
-                };
-                reader_status_overlay(ui, &pal, &text, color);
-            }
+            self.reader_webtoon_ui(ui, ctx);
+            self.reader_notice_ui(ui);
             return;
         }
         let reverse = self.reading_mode == ReadingMode::Rtl;
-        let page_data = self.current.as_ref().map(|page| (page.texture.id(), page.size));
-        if let Some((texture_id, [w, h])) = page_data {
-            let (wf, hf) = (w as f32, h as f32);
-            let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        if let Some(page) = self.current.clone() {
+            let (wf, hf) = (page.size[0] as f32, page.size[1] as f32);
             if self.fit_width {
                 let scale = (avail.x / wf).min(1.5);
                 let size = egui::vec2(wf * scale, hf * scale);
@@ -11746,10 +11241,14 @@ impl ReaderApp {
                 if key_scroll != 0.0 {
                     ctx.request_repaint();
                 }
-                egui::ScrollArea::vertical()
+                let mut scroll = egui::ScrollArea::vertical()
                     .id_salt("reader_fit_width")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                    .auto_shrink([false, false]);
+                if self.fit_width_page != self.current_key {
+                    self.fit_width_page = self.current_key;
+                    scroll = scroll.vertical_scroll_offset(0.0);
+                }
+                scroll.show(ui, |ui| {
                         if key_scroll != 0.0 {
                             ui.scroll_with_delta_animation(
                                 egui::vec2(0.0, -key_scroll),
@@ -11758,7 +11257,7 @@ impl ReaderApp {
                         }
                         ui.vertical_centered(|ui| {
                             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::click());
-                            ui.painter().image(texture_id, rect, uv, egui::Color32::WHITE);
+                            page.paint(ui.painter(), rect);
                             nav |= click_zones(ui, rect, reverse);
                         });
                     });
@@ -11770,31 +11269,11 @@ impl ReaderApp {
                     ui.min_rect().top() + ((avail.y - size.y) * 0.5).max(0.0),
                 );
                 let rect = egui::Rect::from_min_size(pos, size);
-                ui.painter().image(texture_id, rect, uv, egui::Color32::WHITE);
+                page.paint(ui.painter(), rect);
                 nav |= click_zones(ui, rect, reverse);
             }
         } else {
-            let pal = Palette::mihon_dark();
-            let (message, color) = if self.loading_pages.is_some() {
-                (crate::i18n::t("Sayfalar yükleniyor...").to_string(), pal.on_surface_variant)
-            } else if self.page_loading {
-                (crate::i18n::t("Sayfa yükleniyor...").to_string(), pal.on_surface_variant)
-            } else if let Some(error) = &self.page_error {
-                (error.clone(), pal.error)
-            } else {
-                (crate::i18n::t("Sayfa yükleniyor...").to_string(), pal.on_surface_variant)
-            };
-            ui.vertical_centered(|ui| {
-                ui.add_space((avail.y * 0.40).max(0.0));
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(message)
-                            .font(ui_theme::font_medium(16.0))
-                            .color(color),
-                    )
-                    .wrap(),
-                );
-            });
+            self.reader_message(ui, ctx);
         }
         #[cfg(translation)]
         {
@@ -11818,6 +11297,7 @@ impl ReaderApp {
                 }
             }
         }
+        self.reader_notice_ui(ui);
         let ctx2 = ui.ctx().clone();
         if nav < 0 {
             self.prev_page(&ctx2);
@@ -11825,6 +11305,10 @@ impl ReaderApp {
             self.next_page(&ctx2);
         }
     }
+}
+
+fn no_newer_chapters() -> String {
+    crate::trf!("Daha yeni bölüm yok", "No newer chapters")
 }
 
 /// Bottom-center status pill shown over the reader (page preparation / translation status).
@@ -13382,20 +12866,6 @@ fn decode_page_bitmap(bytes: &[u8]) -> Result<egui::ColorImage, String> {
     })
 }
 
-fn page_texture_from_bitmap(
-    ctx: &egui::Context,
-    key: (usize, usize, usize),
-    color: egui::ColorImage,
-) -> (egui::TextureHandle, [usize; 2]) {
-    let size = color.size;
-    let texture = ctx.load_texture(
-        format!("page-{}-{}-{}", key.0, key.1, key.2),
-        color,
-        egui::TextureOptions::LINEAR,
-    );
-    (texture, size)
-}
-
 fn dialog_option_button(
     ui: &mut egui::Ui,
     pal: &Palette,
@@ -13773,17 +13243,16 @@ impl eframe::App for ReaderApp {
         }
         if !self.reader_open
             && (self.current.is_some()
-                || !self.webtoon_textures.is_empty()
-                || !self.webtoon_sizes.is_empty())
+                || !self.page_cache.is_empty()
+                || !self.webtoon.is_empty())
         {
             // Free decoded page textures as soon as the reader closes.
+            thread::spawn(local::release_archives);
+            self.page_cache.clear();
+            self.fit_width_page = None;
             self.current = None;
             self.current_key = None;
-            self.webtoon_textures.clear();
-            self.webtoon_sizes.clear();
-            self.webtoon_pending.clear();
-            self.webtoon_error = None;
-            self.webtoon_focus = 0;
+            self.webtoon.open(0);
         }
         #[cfg(translation)]
         if !self.reader_open
@@ -13803,7 +13272,6 @@ impl eframe::App for ReaderApp {
         }
         if !self.reader_open {
             self.page_picker_open = false;
-            self.webtoon_scroll_to = None;
         }
         if self.tab != Tab::Browse
             || self.online_source.is_some()
@@ -13850,49 +13318,18 @@ impl eframe::App for ReaderApp {
                 self.handle_keys(ctx);
             }
             if self.reader_open {
-                let reader_pal = if self.settings.desktop { desktop::reader_palette(&self.settings) } else { Palette::mihon_dark() };
-                egui::TopBottomPanel::top("reader_top")
-                    .exact_height(54.0)
-                    .frame(
-                        egui::Frame::none()
-                            .fill(reader_pal.surface_container)
-                            .inner_margin(egui::Margin::same(0.0)),
-                    )
-                    .show(ctx, |ui| {
-                        let rect = ui.max_rect();
-                        ui_theme::paint_hairline(
-                            ui.painter(),
-                            rect.left_bottom(),
-                            rect.right_bottom(),
-                            &reader_pal,
-                        );
-                        if self.settings.desktop {
-                            self.desktop_reader_header(ui, ctx, &reader_pal);
-                        } else {
-                            self.reader_top_bar_ui(ui, ctx);
-                        }
-                    });
-                egui::TopBottomPanel::bottom("reader_bottom")
-                    .exact_height(50.0)
-                    .frame(
-                        egui::Frame::none()
-                            .fill(reader_pal.surface_container)
-                            .inner_margin(egui::Margin::same(0.0)),
-                    )
-                    .show(ctx, |ui| {
-                        let rect = ui.max_rect();
-                        ui_theme::paint_hairline(
-                            ui.painter(),
-                            rect.left_top(),
-                            rect.right_top(),
-                            &reader_pal,
-                        );
-                        if self.settings.desktop {
-                            self.desktop_reader_tools(ui, ctx, &reader_pal);
-                        } else {
-                            self.reader_bottom_bar_ui(ui, ctx);
-                        }
-                    });
+                let reader_pal = self.reader_pal();
+                if !self.fullscreen.on {
+                    let frame = egui::Frame::none().fill(reader_pal.surface_container);
+                    egui::TopBottomPanel::top("reader_top")
+                        .exact_height(READER_HEADER)
+                        .frame(frame)
+                        .show(ctx, |ui| self.reader_header(ui, ctx, &reader_pal));
+                    egui::TopBottomPanel::bottom("reader_bottom")
+                        .exact_height(READER_FOOTER)
+                        .frame(frame)
+                        .show(ctx, |ui| self.reader_footer(ui, ctx, &reader_pal));
+                }
                 egui::CentralPanel::default()
                     .frame(
                         egui::Frame::none()
@@ -13900,12 +13337,14 @@ impl eframe::App for ReaderApp {
                             .inner_margin(egui::Margin::same(0.0)),
                     )
                     .show(ctx, |ui| self.reader_pages_ui(ui, ctx));
+                self.fullscreen_bars(ctx, &reader_pal);
             }
             if self.reader_open && self.page_picker_open {
                 self.page_picker_dialog(ctx, &Palette::mihon_dark());
             }
         }
         if !self.reader_open {
+            self.set_fullscreen(ctx, false);
             let pal = self.pal();
             if !pal.desktop && self.show_bottom_nav() {
                 egui::TopBottomPanel::bottom("mihon_nav")
@@ -14296,6 +13735,47 @@ mod tests {
         }
         let latest = progress.latest_for_titles(["A", "B", "Unread"].into_iter());
         assert_eq!(latest, HashMap::from([("A", 50), ("B", 30), ("Unread", 0)]));
+    }
+
+    #[test]
+    fn page_turns_keep_a_damaged_history_and_never_replace_an_unreadable_one() {
+        let dir = std::env::temp_dir().join(format!("mihon-progress-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("progress.tsv");
+        let torn = b"A\tone\t3\t12\t5\nB\ttw\xc3\nC\tone\t2\t9\t7\nD\tone\t4".to_vec();
+        fs::write(&file, &torn).unwrap();
+        let mut log = Progress::from_path(Some(file.clone()));
+        log.set("E", "one", 1, 4);
+        let saved = Progress::from_path(Some(file.clone()));
+        assert_eq!(saved.get("A", "one").unwrap().page, 3);
+        assert_eq!(saved.get("C", "one").unwrap().page, 2);
+        assert_eq!(saved.get("E", "one").unwrap().page, 1);
+        assert_eq!(fs::read(dir.join("progress.tsv.damaged")).unwrap(), torn);
+        // Only the history and its kept original remain, no temporary files.
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+
+        // A directory in its place fails to load the way a drive or permission error would.
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        let mut log = Progress::from_path(Some(file.clone()));
+        fs::remove_dir(&file).unwrap();
+        fs::write(&file, "A\tone\t3\t12\t5\n").unwrap();
+        log.set("E", "one", 1, 4);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "A\tone\t3\t12\t5\n");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn another_key_does_not_turn_a_repeat_into_a_new_press() {
+        let mut input = egui::InputState::default();
+        for (key, repeat) in [(egui::Key::PageDown, true), (egui::Key::Escape, true),
+                              (egui::Key::F11, true), (egui::Key::A, false)] {
+            input.events.push(egui::Event::Key {
+                key, physical_key: None, pressed: true, repeat, modifiers: Default::default(),
+            });
+            assert_eq!(settings::pressed_once(&input, key), !repeat);
+        }
+        assert!(!settings::pressed_once(&input, egui::Key::PageDown));
     }
 
     #[test]
