@@ -7,10 +7,11 @@
 
 use crate::chapter_recognition::{parse_chapter_numbers, to_double, ChapterInput};
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{sync_channel, Receiver};
 use std::sync::{Mutex, OnceLock};
 use zip::ZipArchive;
 
@@ -755,7 +756,99 @@ fn sevenz_pages(path: &Path) -> Result<Vec<String>, String> {
     Ok(pages)
 }
 
+/// Pages of the open 7z archive kept for stepping back without decompressing from the start.
+const SEVENZ_RECENT: usize = 8;
+
+/// A 7z archive being decompressed front to back on its own thread, which waits between pages.
+/// Solid archives can only be read in order, so reading on continues where the last page ended.
+struct SevenzStream {
+    path: PathBuf,
+    entries: Receiver<(String, Result<Vec<u8>, String>)>,
+    recent: VecDeque<(String, Vec<u8>)>,
+}
+
+static SEVENZ_CACHE: Mutex<Option<SevenzStream>> = Mutex::new(None);
+
+impl SevenzStream {
+    fn open(path: PathBuf) -> Result<Self, String> {
+        let mut reader =
+            sevenz_rust2::ArchiveReader::open(&path, sevenz_rust2::Password::empty())
+                .map_err(|e| format!("cannot read 7z {}: {e}", path.display()))?;
+        let (tx, entries) = sync_channel(1);
+        std::thread::spawn(move || {
+            let result = reader.for_each_entries_with_decision(|entry, input| {
+                if entry.is_directory() || !is_image_name(entry.name()) {
+                    return Ok(sevenz_rust2::EntryDecision::Continue);
+                }
+                let mut bytes = Vec::with_capacity(entry.size().min(64 * 1024 * 1024) as usize);
+                let page = input.read_to_end(&mut bytes).map(|_| bytes);
+                let sent = tx.send((entry.name().to_string(), page.map_err(|e| e.to_string())));
+                // Nobody listens once another archive is opened or the reader closes.
+                Ok(match sent {
+                    Ok(()) => sevenz_rust2::EntryDecision::Continue,
+                    Err(_) => sevenz_rust2::EntryDecision::Stop,
+                })
+            });
+            if let Err(error) = result {
+                let _ = tx.send((String::new(), Err(error.to_string())));
+            }
+        });
+        Ok(Self { path, entries, recent: VecDeque::new() })
+    }
+
+    /// Continues to `page`; `None` when the rest of the archive does not contain it.
+    fn read(&mut self, page: &str) -> Option<Result<Vec<u8>, String>> {
+        if let Some((_, bytes)) = self.recent.iter().find(|(name, _)| name == page) {
+            return Some(Ok(bytes.clone()));
+        }
+        while let Ok((name, result)) = self.entries.recv() {
+            match result {
+                Ok(bytes) => {
+                    let found = (name == page).then(|| bytes.clone());
+                    self.recent.push_back((name, bytes));
+                    if self.recent.len() > SEVENZ_RECENT {
+                        self.recent.pop_front();
+                    }
+                    if found.is_some() {
+                        return found.map(Ok);
+                    }
+                }
+                Err(error) if name == page || name.is_empty() => return Some(Err(error)),
+                Err(_) => (),
+            }
+        }
+        None
+    }
+}
+
 fn sevenz_read_page(path: &Path, page: &str) -> Result<Vec<u8>, String> {
+    let key = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut stream = SEVENZ_CACHE.lock().map_err(|_| "7z reader lock was poisoned".to_string())?;
+    let open = stream.as_mut().filter(|open| open.path == key);
+    if let Some(Ok(bytes)) = open.and_then(|open| open.read(page)) {
+        return Ok(bytes);
+    }
+    // Another archive, or a page further back than the recent ones: start from the front.
+    *stream = None;
+    let fresh = stream.insert(SevenzStream::open(key)?);
+    fresh
+        .read(page)
+        .unwrap_or_else(|| Err(format!("cannot find page {page}")))
+        .map_err(|e| format!("cannot read page {page}: {e}"))
+}
+
+/// Closes archives kept open for sequential reading.
+pub fn release_archives() {
+    if let Ok(mut stream) = SEVENZ_CACHE.lock() {
+        *stream = None;
+    }
+    if let Some(Ok(mut archive)) = RAR_CACHE.get().map(Mutex::lock) {
+        *archive = None;
+    }
+}
+
+/// Reads a single page without keeping the archive open.
+fn sevenz_read_once(path: &Path, page: &str) -> Result<Vec<u8>, String> {
     let mut reader = sevenz_rust2::ArchiveReader::open(path, sevenz_rust2::Password::empty())
         .map_err(|e| format!("cannot read 7z {}: {e}", path.display()))?;
     let mut bytes: Option<Vec<u8>> = None;
@@ -1154,6 +1247,14 @@ pub fn read_page(chapter_path: &Path, page: &str) -> Result<Vec<u8>, String> {
     }
 }
 
+/// Covers load for many series at once, so they leave the archive being read alone.
+fn read_cover_page(path: &Path, page: &str) -> Result<Vec<u8>, String> {
+    match extension(path).as_deref() {
+        Some("7z" | "cb7") if path.is_file() => sevenz_read_once(path, page),
+        _ => read_page(path, page),
+    }
+}
+
 /// Finds a cover for a local manga: explicit `cover.*` files, otherwise the first readable page
 /// of the first chapter (works for CBZ/CBR/CB7/CBT/EPUB and image folders).
 pub fn cover_bytes(path: &Path) -> Result<Vec<u8>, String> {
@@ -1175,7 +1276,7 @@ pub fn cover_bytes(path: &Path) -> Result<Vec<u8>, String> {
                 continue;
             };
             if let Some(first) = pages.first() {
-                if let Ok(bytes) = read_page(&chapter.path, first) {
+                if let Ok(bytes) = read_cover_page(&chapter.path, first) {
                     return Ok(bytes);
                 }
             }
@@ -1190,7 +1291,7 @@ pub fn cover_bytes(path: &Path) -> Result<Vec<u8>, String> {
             let first = pages
                 .first()
                 .ok_or_else(|| "no pages in archive".to_string())?;
-            read_page(path, first)
+            read_cover_page(path, first)
         }
     }
 }
@@ -1536,6 +1637,12 @@ mod tests {
         assert_eq!(pages, vec!["001.png", "002.png"]);
         assert_eq!(read_page(&cb7, &pages[0]).unwrap(), first);
         assert_eq!(read_page(&cb7, &pages[1]).unwrap(), first);
+        // Stepping back, asking for a missing page and reopening all recover.
+        assert_eq!(read_page(&cb7, &pages[0]).unwrap(), first);
+        assert!(read_page(&cb7, "missing.png").is_err());
+        assert_eq!(read_page(&cb7, &pages[1]).unwrap(), first);
+        release_archives();
+        assert_eq!(read_page(&cb7, &pages[0]).unwrap(), first);
         assert_eq!(cover_bytes(&cb7).unwrap(), first);
         let _ = fs::remove_dir_all(&root);
     }

@@ -133,7 +133,7 @@ impl ReaderApp {
                         p.on_surface,
                     );
                     if total > 0 {
-                        let current = (self.webtoon_focus + 1).min(total);
+                        let current = (self.webtoon.focus + 1).min(total);
                         let page_label = format!("{current} / {total}");
                         let response = ui_theme::chip(ui, p, &page_label, false);
                         let response =
