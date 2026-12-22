@@ -1,27 +1,10 @@
 use super::*;
 use desktop::tr;
 use downloads::location;
-use std::io::{self, Write};
+use std::io;
 use ui_theme::m3_button;
 
-pub(super) fn replace(path: &Path, contents: &str) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::other("Missing profile directory"))?;
-    fs::create_dir_all(parent)?;
-    let temp = path.with_extension(format!("tmp-{}-{}", std::process::id(), now_ms()));
-    let mut f = fs::File::create_new(&temp)?;
-    let result = (|| {
-        f.write_all(contents.as_bytes())?;
-        f.sync_all()?;
-        drop(f);
-        fs::rename(&temp, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result.map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))
-}
+pub(super) use crate::saved_file::replace;
 
 enum Outcome {
     Chosen(Option<PathBuf>),
@@ -134,6 +117,7 @@ impl ReaderApp {
                     .into_iter()
                     .map(|i| ((i.manga, i.chapter), i.path))
                     .collect();
+                self.adopt_old_downloads();
                 self.folder.unavailable = false;
             }
             Err(e)
@@ -149,6 +133,20 @@ impl ReaderApp {
                 self.folder.notice = Some(e.to_string());
             }
         }
+    }
+
+    /// Matches downloads saved under the shortened names of older versions to known titles and the
+    /// chapter lists loaded so far.
+    pub(super) fn adopt_old_downloads(&mut self) {
+        let online = || self.mangas.iter().filter(|m| m.online_source.is_some());
+        let mut titles: Vec<&str> = online().map(|m| m.name.as_str()).collect();
+        titles.extend(self.online_library.keys().map(String::as_str));
+        titles.extend(self.history_meta.keys().map(String::as_str));
+        let listings: Vec<_> = online()
+            .filter_map(|m| Some((m.name.as_str(), m.chapters.as_ref()?)))
+            .map(|(name, list)| (name, list.iter().map(|c| c.name.as_str()).collect()))
+            .collect();
+        downloads::adopt_old_names(&mut self.downloaded, &titles, &listings);
     }
 
     pub(super) fn poll_folder(&mut self, ctx: &egui::Context) {
@@ -198,15 +196,13 @@ impl ReaderApp {
                         (a, b) => a.or(b),
                     }
                 };
-                #[cfg(not(translation))]
-                let _ = ctx;
                 self.download_root = path;
                 self.folder = Folder {
                     notice: warning,
                     ..Default::default()
                 };
                 self.rescan_downloads();
-                self.reload_library();
+                self.reload_library(ctx);
             }
         }
     }

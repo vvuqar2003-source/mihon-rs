@@ -38,7 +38,7 @@ pub(in crate::gui) struct ChapterList {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Start {
+pub(in crate::gui) enum Start {
     First,
     Resume(usize, usize),
     Next(usize),
@@ -46,7 +46,7 @@ enum Start {
 }
 
 impl Start {
-    fn target(self) -> (usize, usize) {
+    pub(in crate::gui) fn target(self) -> (usize, usize) {
         match self {
             Self::First | Self::Reread => (0, 0),
             Self::Resume(i, page) => (i, page),
@@ -56,7 +56,7 @@ impl Start {
 }
 
 // The primary action always follows reading order, independent of visible rows.
-fn reading_start(progress: &[Option<&ProgressEntry>]) -> Start {
+pub(in crate::gui) fn reading_start(progress: &[Option<&ProgressEntry>]) -> Start {
     let Some((i, entry)) = progress
         .iter()
         .enumerate()
@@ -549,7 +549,7 @@ impl ReaderApp {
                         &mut ui,
                         &p,
                         ButtonKind::Tonal,
-                        tr("Tekrar dene", "Retry"),
+                        tr("Yeniden dene", "Try again"),
                         Some(Icon::Refresh),
                         true,
                     )
@@ -624,6 +624,7 @@ impl ReaderApp {
                         continue;
                     }
                     match action {
+                        Some(ChapterRowAction::Mark(read)) => actions.mark = Some((i, read)),
                         Some(ChapterRowAction::Download) => actions.download = Some(i),
                         Some(ChapterRowAction::Delete) => actions.delete = Some(i),
                         Some(ChapterRowAction::Translate) => actions.translate = Some(i),
@@ -644,9 +645,7 @@ impl ReaderApp {
             });
         }
         if retry {
-            self.page_error = None;
-            self.mangas[idx].chapters = None;
-            self.ensure_online_chapters(ctx, idx);
+            self.retry_chapters(ctx, idx);
         }
         self.finish_details(ctx, idx, actions);
     }

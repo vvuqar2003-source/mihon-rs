@@ -6,8 +6,19 @@
 
 use std::path::PathBuf;
 
+#[cfg(test)]
+thread_local! {
+    /// Data directory of the test running on this thread, so it never sees the real one.
+    pub(crate) static TEST_DIR: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Returns the per-user application data directory for mihon-rs.
 pub fn data_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(dir) = TEST_DIR.with(|dir| dir.borrow().clone()) {
+        return Some(dir);
+    }
     if cfg!(windows) {
         return std::env::var_os("LOCALAPPDATA")
             .filter(|value| !value.is_empty())

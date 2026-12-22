@@ -41,6 +41,7 @@ pub(super) struct Desktop {
 
 #[derive(Default)]
 pub(super) struct DetailActions {
+    pub mark: Option<(usize, bool)>,
     pub open: Option<(usize, usize)>,
     pub download: Option<usize>,
     pub delete: Option<usize>,

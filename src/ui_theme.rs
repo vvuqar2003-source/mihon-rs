@@ -619,6 +619,8 @@ pub enum Icon {
     Cloud,
     File,
     Translate,
+    Fullscreen,
+    FullscreenExit,
 }
 
 pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32, stroke_w: f32) {
@@ -735,6 +737,18 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         }
         Icon::Play => {
             fill_poly(&[(8.0, 5.4), (19.2, 12.0), (8.0, 18.6)]);
+        }
+        Icon::Fullscreen => {
+            line(&[(4.5, 9.0), (4.5, 4.5), (9.0, 4.5)]);
+            line(&[(15.0, 4.5), (19.5, 4.5), (19.5, 9.0)]);
+            line(&[(19.5, 15.0), (19.5, 19.5), (15.0, 19.5)]);
+            line(&[(9.0, 19.5), (4.5, 19.5), (4.5, 15.0)]);
+        }
+        Icon::FullscreenExit => {
+            line(&[(4.5, 9.0), (9.0, 9.0), (9.0, 4.5)]);
+            line(&[(15.0, 4.5), (15.0, 9.0), (19.5, 9.0)]);
+            line(&[(19.5, 15.0), (15.0, 15.0), (15.0, 19.5)]);
+            line(&[(9.0, 19.5), (9.0, 15.0), (4.5, 15.0)]);
         }
         Icon::Close => {
             line(&[(6.0, 6.0), (18.0, 18.0)]);
