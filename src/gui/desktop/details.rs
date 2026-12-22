@@ -38,7 +38,7 @@ pub(in crate::gui) struct ChapterList {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Start {
+pub(in crate::gui) enum Start {
     First,
     Resume(usize, usize),
     Next(usize),
@@ -46,7 +46,7 @@ enum Start {
 }
 
 impl Start {
-    fn target(self) -> (usize, usize) {
+    pub(in crate::gui) fn target(self) -> (usize, usize) {
         match self {
             Self::First | Self::Reread => (0, 0),
             Self::Resume(i, page) => (i, page),
@@ -56,7 +56,7 @@ impl Start {
 }
 
 // The primary action always follows reading order, independent of visible rows.
-fn reading_start(progress: &[Option<&ProgressEntry>]) -> Start {
+pub(in crate::gui) fn reading_start(progress: &[Option<&ProgressEntry>]) -> Start {
     let Some((i, entry)) = progress
         .iter()
         .enumerate()
@@ -93,53 +93,12 @@ fn chapter_title(name: &str) -> &str {
 
 // Keep long descriptions readable without pushing the actions or chapters off screen.
 fn show_synopsis(ctx: &Context, p: &Palette, description: &str) -> bool {
-    let screen = ctx.screen_rect();
-    let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-    egui::Area::new("synopsis_backdrop".into())
-        .order(egui::Order::Foreground)
-        .fixed_pos(screen.min)
-        .show(ctx, |ui| {
-            let (r, response) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter()
-                .rect_filled(r, 0., Color32::from_black_alpha(152));
-            close |= response.clicked();
-        });
-    egui::Area::new("synopsis_body".into())
-        .order(egui::Order::Foreground)
-        .anchor(Align2::CENTER_CENTER, vec2(0., 0.))
-        .show(ctx, |ui| {
-            egui::Frame::none()
-                .fill(p.surface_container)
-                .inner_margin(24.)
-                .rounding(14.)
-                .show(ui, |ui| {
-                    ui.set_width(536.);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(tr("Özet", "Synopsis"))
-                                .font(font_bold(21.))
-                                .color(p.on_surface),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            close |=
-                                icon_button(ui, p, Icon::Close, tr("Kapat", "Close")).clicked();
-                        });
-                    });
-                    ui.add_space(10.);
-                    ScrollArea::vertical()
-                        .max_height(screen.height() * 0.6)
-                        .show(ui, |ui| {
-                            let mut job = egui::text::LayoutJob::simple(
-                                description.to_owned(),
-                                font_regular(16.),
-                                p.on_surface,
-                                ui.available_width() - 10.,
-                            );
-                            job.sections[0].format.line_height = Some(24.);
-                            ui.label(job);
-                        });
-                });
-        });
+    let close = modal::show(ctx, "synopsis", p, 600., tr("Özet","Synopsis"), |ui,_| {
+        let mut job = egui::text::LayoutJob::simple(description.to_owned(), font_regular(16.), p.on_surface, ui.available_width());
+        job.sections[0].format.line_height = Some(24.);
+        ui.label(job);
+    });
+    if close { modal::dismiss(ctx); }
     !close
 }
 
@@ -549,7 +508,7 @@ impl ReaderApp {
                         &mut ui,
                         &p,
                         ButtonKind::Tonal,
-                        tr("Tekrar dene", "Retry"),
+                        tr("Yeniden dene", "Try again"),
                         Some(Icon::Refresh),
                         true,
                     )
@@ -624,6 +583,7 @@ impl ReaderApp {
                         continue;
                     }
                     match action {
+                        Some(ChapterRowAction::Mark(read)) => actions.mark = Some((i, read)),
                         Some(ChapterRowAction::Download) => actions.download = Some(i),
                         Some(ChapterRowAction::Delete) => actions.delete = Some(i),
                         Some(ChapterRowAction::Translate) => actions.translate = Some(i),
@@ -644,9 +604,7 @@ impl ReaderApp {
             });
         }
         if retry {
-            self.page_error = None;
-            self.mangas[idx].chapters = None;
-            self.ensure_online_chapters(ctx, idx);
+            self.retry_chapters(ctx, idx);
         }
         self.finish_details(ctx, idx, actions);
     }

@@ -7,6 +7,7 @@ use crate::downloads;
 use crate::extensions::{self, AvailableExtension, ExtensionStore, InstalledExtension};
 use crate::settings::{self, AppSettings, BindAction, KeyBindings};
 use crate::local;
+use crate::saved_file;
 use crate::script::{self, ScriptExtension, SearchResult};
 use crate::ui_theme::{self, ButtonKind, Icon, Palette};
 use eframe::egui;
@@ -99,7 +100,7 @@ pub fn run_with_local(library: PathBuf, initial_local: Vec<PathBuf>) -> Result<(
     eframe::run_native(
         "mihon-rs",
         options,
-        Box::new(move |cc| Ok(Box::new(ReaderApp::new(cc, library, initial_local)))),
+        Box::new(move |cc| Ok(Box::new(ReaderApp::new(&cc.egui_ctx, library, initial_local)))),
     )
     .map_err(|e| format!("window error: {e}"))
 }
@@ -113,7 +114,33 @@ struct ProgressEntry {
 
 /// A chapter is marked as read/watched only once the last page has been reached.
 fn progress_is_completed(entry: &ProgressEntry) -> bool {
-    entry.total > 0 && entry.page + 1 >= entry.total
+    entry.total > 0 && entry.page >= entry.total - 1
+}
+
+/// A navigation request can outlive a failed image load. Only commit the
+/// requested page once its image is on screen, including after a retry.
+#[derive(Default)]
+struct ReadingSession {
+    pending: Option<usize>,
+    finished: bool,
+}
+
+impl ReadingSession {
+    fn open(saved: Option<&ProgressEntry>) -> Self {
+        Self { pending: None, finished: saved.is_some_and(progress_is_completed) }
+    }
+
+    fn displayed(&mut self, page: usize, total: usize, loaded: bool) -> bool {
+        if !loaded || self.pending != Some(page) || page >= total {
+            return false;
+        }
+        self.pending = None;
+        if self.finished || !progress_entry_is_started(page, total) {
+            return false;
+        }
+        self.finished = page == total - 1;
+        true
+    }
 }
 
 /// Merely opening a chapter saves page 0; legacy files may contain such entries. They are not
@@ -128,34 +155,37 @@ struct Progress {
     path: Option<PathBuf>,
 }
 
+fn progress_record(line: &str) -> Option<((String, String), ProgressEntry)> {
+    let parts: Vec<&str> = line.split('\t').collect();
+    if parts.len() < 5 {
+        return None;
+    }
+    Some((
+        if parts.get(5) == Some(&"encoded") {
+            (downloads::decode_name(parts[0]), downloads::decode_name(parts[1]))
+        } else {
+            (parts[0].to_string(), parts[1].to_string())
+        },
+        ProgressEntry {
+            page: parts[2].parse().ok()?,
+            total: parts[3].parse().ok()?,
+            at: parts[4].parse().ok()?,
+        },
+    ))
+}
+
 impl Progress {
     fn load() -> Self {
         Self::from_path(progress_path())
     }
 
     fn from_path(path: Option<PathBuf>) -> Self {
-        let mut entries = HashMap::new();
-        if let Some(path) = &path {
-            if let Ok(text) = fs::read_to_string(path) {
-                for line in text.lines() {
-                    let parts: Vec<&str> = line.split('\t').collect();
-                    if parts.len() >= 5 {
-                        if let (Ok(page), Ok(total), Ok(at)) = (
-                            parts[2].parse::<usize>(),
-                            parts[3].parse::<usize>(),
-                            parts[4].parse::<u64>(),
-                        ) {
-                            if progress_entry_is_started(page, total) {
-                                entries.insert(
-                                    (parts[0].to_string(), parts[1].to_string()),
-                                    ProgressEntry { page, total, at },
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let lines = path.as_deref().map(|path| saved_file::read_lines(path, progress_record));
+        let entries = lines
+            .into_iter()
+            .flatten()
+            .filter(|(_, entry)| progress_entry_is_started(entry.page, entry.total))
+            .collect();
         Self { entries, path }
     }
 
@@ -177,14 +207,6 @@ impl Progress {
         latest
     }
 
-    fn last_for(&self, manga: &str) -> Option<(String, usize)> {
-        self.entries
-            .iter()
-            .filter(|((m, _), _)| m == manga)
-            .max_by_key(|(_, entry)| entry.at)
-            .map(|((_, chapter), entry)| (chapter.clone(), entry.page))
-    }
-
     fn set(&mut self, manga: &str, chapter: &str, page: usize, total: usize) {
         self.entries.insert(
             (manga.to_string(), chapter.to_string()),
@@ -196,27 +218,44 @@ impl Progress {
         );
         if let Some(path) = &self.path {
             // Page turns are frequent. Reserve the synced replacement for explicit deletions.
-            let save = || -> std::io::Result<()> {
-                if let Some(parent) = path.parent() { fs::create_dir_all(parent)?; }
-                fs::write(path, self.to_text())
-            };
-            if let Err(error) = save() {
+            if let Err(error) = saved_file::replace_unsynced(path, self.to_text()) {
                 eprintln!("Could not save reading progress: {error}");
             }
         }
     }
 
+    fn mark(&mut self, manga: &str, chapter: &str, pages: usize, read: bool) -> std::io::Result<()> {
+        let path = self.path.as_ref().ok_or_else(|| std::io::Error::other("History storage is unavailable"))?;
+        let key = (manga.to_owned(), chapter.to_owned());
+        let old = self.entries.remove(&key);
+        if read {
+            // Unopened online chapters have no page list. Store one completed unit
+            // until the reader supplies a real page count, without fetching images.
+            let total = if pages > 0 { pages } else { old.map_or(1, |e| e.total.max(1)) };
+            self.entries.insert(key.clone(), ProgressEntry { page: total - 1, total, at: now_ms() });
+        }
+        if let Err(error) = storage::replace(path, self.to_text()) {
+            self.entries.remove(&key);
+            if let Some(entry) = old {
+                self.entries.insert(key, entry);
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn to_text(&self) -> String {
         let mut out = String::new();
         for ((manga, chapter), entry) in &self.entries {
-            let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+            // Tag only records that would otherwise break the tab-separated format.
+            // Existing literal percent escapes must stay literal.
+            let special = ['\t', '\n', '\r'];
+            let encoded = manga.contains(special) || chapter.contains(special);
+            let field = |s: &str| if encoded { downloads::encode_name(s) } else { s.to_owned() };
             out.push_str(&format!(
-                "{}\t{}\t{}\t{}\t{}\n",
-                clean(manga),
-                clean(chapter),
-                entry.page,
-                entry.total,
-                entry.at
+                "{}\t{}\t{}\t{}\t{}{}\n",
+                field(manga), field(chapter), entry.page, entry.total, entry.at,
+                if encoded { "\tencoded" } else { "" }
             ));
         }
         out
@@ -243,32 +282,29 @@ fn clean_tsv_field(value: &str) -> String {
     value.replace(['\t', '\n', '\r'], " ")
 }
 
-fn load_history_meta() -> HashMap<String, HistoryManga> {
-    let mut out = HashMap::new();
-    let Some(path) = history_meta_path() else {
-        return out;
-    };
-    let Ok(text) = fs::read_to_string(path) else {
-        return out;
-    };
-    for line in text.lines() {
-        let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() < 7 || parts[0].is_empty() {
-            continue;
-        }
-        out.insert(
-            parts[0].to_string(),
-            HistoryManga {
-                source_id: parts[1].to_string(),
-                online_url: parts[2].to_string(),
-                author: parts[3].to_string(),
-                thumbnail: parts[4].to_string(),
-                description: parts[5].to_string(),
-                source_label: parts[6].to_string(),
-            },
-        );
+fn history_record(line: &str) -> Option<(String, HistoryManga)> {
+    let parts: Vec<&str> = line.split('\t').collect();
+    if parts.len() < 7 || parts[0].is_empty() {
+        return None;
     }
-    out
+    Some((
+        parts[0].to_string(),
+        HistoryManga {
+            source_id: parts[1].to_string(),
+            online_url: parts[2].to_string(),
+            author: parts[3].to_string(),
+            thumbnail: parts[4].to_string(),
+            description: parts[5].to_string(),
+            source_label: parts[6].to_string(),
+        },
+    ))
+}
+
+fn load_history_meta() -> HashMap<String, HistoryManga> {
+    let Some(path) = history_meta_path() else {
+        return HashMap::new();
+    };
+    saved_file::read_lines(&path, history_record).into_iter().collect()
 }
 
 fn save_history_meta(meta: &HashMap<String, HistoryManga>) {
@@ -320,43 +356,40 @@ fn hidden_local_path() -> Option<PathBuf> {
     progress_path().map(|path| path.with_file_name("library_hidden.tsv"))
 }
 
-fn load_online_library() -> HashMap<String, LibraryManga> {
-    let mut out = HashMap::new();
-    let Some(path) = online_library_path() else {
-        return out;
-    };
-    let Ok(text) = fs::read_to_string(path) else {
-        return out;
-    };
-    for line in text.lines() {
-        let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() < 8 || parts[0].is_empty() {
-            continue;
-        }
-        out.insert(
-            parts[0].to_string(),
-            LibraryManga {
-                source_id: parts[1].to_string(),
-                online_url: parts[2].to_string(),
-                author: parts[3].to_string(),
-                thumbnail: parts[4].to_string(),
-                description: parts[5].to_string(),
-                source_label: parts[6].to_string(),
-                chapter_count: parts[7].parse::<usize>().unwrap_or(0),
-                latest_chapter_seen: parts.get(8).copied().unwrap_or("").to_string(),
-                new_chapters: parts
-                    .get(9)
-                    .copied()
-                    .unwrap_or("")
-                    .split('\u{1f}')
-                    .map(str::trim)
-                    .filter(|name| !name.is_empty())
-                    .map(str::to_string)
-                    .collect(),
-            },
-        );
+fn library_record(line: &str) -> Option<(String, LibraryManga)> {
+    let parts: Vec<&str> = line.split('\t').collect();
+    if parts.len() < 8 || parts[0].is_empty() {
+        return None;
     }
-    out
+    Some((
+        parts[0].to_string(),
+        LibraryManga {
+            source_id: parts[1].to_string(),
+            online_url: parts[2].to_string(),
+            author: parts[3].to_string(),
+            thumbnail: parts[4].to_string(),
+            description: parts[5].to_string(),
+            source_label: parts[6].to_string(),
+            chapter_count: parts[7].parse::<usize>().unwrap_or(0),
+            latest_chapter_seen: parts.get(8).copied().unwrap_or("").to_string(),
+            new_chapters: parts
+                .get(9)
+                .copied()
+                .unwrap_or("")
+                .split('\u{1f}')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+                .collect(),
+        },
+    ))
+}
+
+fn load_online_library() -> HashMap<String, LibraryManga> {
+    let Some(path) = online_library_path() else {
+        return HashMap::new();
+    };
+    saved_file::read_lines(&path, library_record).into_iter().collect()
 }
 
 fn save_online_library(library: &HashMap<String, LibraryManga>) {
@@ -437,18 +470,21 @@ fn apply_update_listing(entry: &mut LibraryManga, chapters: &[String]) {
 }
 
 fn load_hidden_local() -> HashSet<String> {
-    let mut out = HashSet::new();
     let Some(path) = hidden_local_path() else {
-        return out;
+        return HashSet::new();
     };
-    let Ok(text) = fs::read_to_string(path) else {
-        return out;
-    };
-    for line in text.lines() {
-        let name = line.trim();
-        if !name.is_empty() {
-            out.insert(name.to_string());
-        }
+    saved_file::read_lines(&path, |line| Some(line.trim().to_string()))
+        .into_iter()
+        .collect()
+}
+
+fn hidden_local_text(hidden: &HashSet<String>) -> String {
+    let mut names: Vec<&String> = hidden.iter().collect();
+    names.sort();
+    let mut out = String::new();
+    for name in names {
+        out.push_str(&clean_tsv_field(name));
+        out.push('\n');
     }
     out
 }
@@ -457,17 +493,10 @@ fn save_hidden_local(hidden: &HashSet<String>) {
     let Some(path) = hidden_local_path() else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+    let out = hidden_local_text(hidden);
+    if let Err(error) = storage::replace(&path, &out) {
+        eprintln!("Cannot save {}: {error}", path.display());
     }
-    let mut names: Vec<&String> = hidden.iter().collect();
-    names.sort();
-    let mut out = String::new();
-    for name in names {
-        out.push_str(&clean_tsv_field(name));
-        out.push('\n');
-    }
-    let _ = fs::write(path, out);
 }
 
 fn local_paths_file() -> Option<PathBuf> {
@@ -478,19 +507,20 @@ fn load_local_paths() -> Vec<PathBuf> {
     let Some(path) = local_paths_file() else {
         return Vec::new();
     };
-    let Ok(text) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
     let mut out: Vec<PathBuf> = Vec::new();
-    for line in text.lines() {
-        let raw = line.trim_end_matches('\r').trim();
-        if raw.is_empty() {
-            continue;
-        }
-        let path = PathBuf::from(raw);
+    for path in saved_file::read_lines(&path, |line| Some(PathBuf::from(line.trim()))) {
         if !out.iter().any(|existing| same_user_path(existing, &path)) {
             out.push(path);
         }
+    }
+    out
+}
+
+fn local_paths_text(paths: &[PathBuf]) -> String {
+    let mut out = String::new();
+    for path in paths {
+        out.push_str(&path.to_string_lossy().replace(['\t', '\n', '\r'], " "));
+        out.push('\n');
     }
     out
 }
@@ -499,15 +529,10 @@ fn save_local_paths(paths: &[PathBuf]) {
     let Some(path) = local_paths_file() else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+    let out = local_paths_text(paths);
+    if let Err(error) = storage::replace(&path, &out) {
+        eprintln!("Cannot save {}: {error}", path.display());
     }
-    let mut out = String::new();
-    for path in paths {
-        out.push_str(&path.to_string_lossy().replace(['\t', '\n', '\r'], " "));
-        out.push('\n');
-    }
-    let _ = fs::write(path, out);
 }
 
 /// Absolute, canonical path for user-added files/folders (strips the Windows `\\?\` prefix).
@@ -683,6 +708,7 @@ enum LocalPickerMode {
 }
 
 struct LocalPicker {
+    backup: bool,
     mode: LocalPickerMode,
     dir: PathBuf,
     selected: Option<PathBuf>,
@@ -705,6 +731,7 @@ impl LocalPicker {
             }
         };
         Self {
+            backup: false,
             mode,
             path_edit: dir.to_string_lossy().into_owned(),
             selected: (mode == LocalPickerMode::Folder).then(|| dir.clone()),
@@ -849,18 +876,6 @@ struct MangaUi {
     source_label: String,
 }
 
-struct CurrentPage {
-    texture: egui::TextureHandle,
-    size: [usize; 2],
-}
-
-#[cfg(translation)]
-#[derive(Clone)]
-struct TranslatedPageUi {
-    texture: egui::TextureHandle,
-    size: [usize; 2],
-}
-
 /// Maximum number of translated page textures kept in memory.
 #[cfg(translation)]
 const TRANSLATION_CACHE_LIMIT: usize = 8;
@@ -969,7 +984,7 @@ struct DownloadJob {
 
 #[derive(Clone)]
 struct GlobalSourceDone {
-    source_idx: usize,
+    source_id: String,
     result: Result<Vec<SearchResult>, String>,
 }
 
@@ -1039,12 +1054,12 @@ const MISSING_COVER_RETRY_AFTER_MS: u64 = 60_000;
 const EXTENSION_ICON_CACHE_LIMIT: usize = 160;
 /// Retry delay for extension icon downloads that failed (e.g. temporary network hiccup).
 const EXTENSION_ICON_RETRY_AFTER_MS: u64 = 60_000;
-/// Maximum decoded webtoon page textures kept in memory; older pages keep their dimensions and
-/// are transparently re-decoded when scrolled back into view.
-const WEBTOON_TEXTURE_LIMIT: usize = 6;
 const WEBTOON_ZOOM_MIN: f32 = 0.30;
 const WEBTOON_ZOOM_MAX: f32 = 1.0;
 const WEBTOON_ZOOM_STEP: f32 = 0.05;
+/// Heights of the reader's bars.
+const READER_HEADER: f32 = 54.0;
+const READER_FOOTER: f32 = 50.0;
 const WEBTOON_ZOOM_DEFAULT: f32 = 0.80;
 /// Pixels per second scrolled while a bound scroll-up/down key is held down.
 const KEY_SCROLL_SPEED: f32 = 950.0;
@@ -1052,10 +1067,6 @@ const KEY_SCROLL_SPEED: f32 = 950.0;
 /// thread) so the next image is ready before it scrolls into view.
 const WEBTOON_PREFETCH_AHEAD: f32 = 2000.0;
 const WEBTOON_PREFETCH_BEHIND: f32 = 1200.0;
-const WEBTOON_PREFETCH_MAX_PER_FRAME: usize = 3;
-/// When jumping to a page whose height is still unknown, load this many missing
-/// pages per frame until the target row can be laid out and scrolled to.
-const WEBTOON_JUMP_LOAD_BATCH: usize = 8;
 /// Webtoon page translation is prefetched only this far around the viewport, so a
 /// handful of translated pages stays in cache while scrolling. `AHEAD` covers a
 /// tall webtoon page so the next page can translate while the current one is read.
@@ -1118,12 +1129,13 @@ enum ExtMsg {
         result: Result<Vec<SearchResult>, String>,
     },
     ChaptersDone {
-        manga_idx: usize,
+        title: titles::TitleId,
         result: Result<OnlineChapters, String>,
     },
     PagesDone {
-        manga_idx: usize,
+        title: titles::TitleId,
         chapter_idx: usize,
+        chapter_url: String,
         result: Result<Vec<String>, String>,
     },
     PageFetched {
@@ -1155,7 +1167,7 @@ enum ExtMsg {
     },
     GlobalSourceDone {
         generation: u64,
-        source_idx: usize,
+        source_id: String,
         result: Result<Vec<SearchResult>, String>,
     },
     DownloadProgress {
@@ -1172,13 +1184,36 @@ enum ExtMsg {
     },
 }
 
+mod backup;
+pub(crate) mod modal;
 mod feeds;
+mod fullscreen;
 mod desktop;
 mod storage;
 mod privacy;
 
 mod packages;
+mod pages;
+mod titles;
+mod webtoon;
+use pages::PageTexture;
 use packages::*;
+
+fn reading_mode(settings: &AppSettings) -> ReadingMode {
+    match settings.reader_mode {
+        settings::ReaderModeSetting::Ltr => ReadingMode::Ltr,
+        settings::ReaderModeSetting::Rtl => ReadingMode::Rtl,
+        settings::ReaderModeSetting::Webtoon => ReadingMode::Webtoon,
+    }
+}
+
+fn library_sort(settings: &AppSettings) -> LibrarySort {
+    match settings.library_sort {
+        settings::LibrarySortSetting::Alphabetical => LibrarySort::Alphabetical,
+        settings::LibrarySortSetting::Chapters => LibrarySort::Chapters,
+        settings::LibrarySortSetting::Recent => LibrarySort::Recent,
+    }
+}
 
 struct ReaderApp {
     desktop: desktop::Desktop,
@@ -1187,12 +1222,14 @@ struct ReaderApp {
     local_paths: Vec<PathBuf>,
     /// In-app file/folder picker for adding local manga.
     local_picker: Option<LocalPicker>,
+    backup: backup::Backup,
     mangas: Vec<MangaUi>,
     selected_manga: Option<usize>,
     selected_chapter: Option<usize>,
     page: usize,
     page_error: Option<String>,
-    current: Option<CurrentPage>,
+    mark_error: Option<String>,
+    current: Option<PageTexture>,
     current_key: Option<(usize, usize, usize)>,
     fit_width: bool,
     filter: String,
@@ -1214,6 +1251,7 @@ struct ReaderApp {
     tab: Tab,
     more_page: MorePage,
     reader_open: bool,
+    fullscreen: fullscreen::Fullscreen,
     library_search_open: bool,
     library_sort: LibrarySort,
     dark_theme: bool,
@@ -1242,6 +1280,8 @@ struct ReaderApp {
     ext_status: Option<(String, bool)>,
     ext_tx: Sender<ExtMsg>,
     ext_rx: Receiver<ExtMsg>,
+    /// Channels from before a library reload; page images arriving there have an old index.
+    stale_rx: Vec<Receiver<ExtMsg>>,
     script_exts: Vec<ScriptExtension>,
     online_sources: Vec<OnlineSource>,
     apk_sources: HashMap<String, Result<Vec<ApkSource>, String>>,
@@ -1260,20 +1300,18 @@ struct ReaderApp {
     global_gen: u64,
     global_query_used: String,
     global_lang_used: Vec<String>,
-    global_sources: Vec<usize>,
+    /// Ids of the searched sources; their positions change with every install or removal.
+    global_sources: Vec<String>,
     global_results: Vec<GlobalSourceDone>,
     global_error: Option<String>,
     browse_view: BrowseView,
     suggest_kind: SuggestKind,
     feeds: feeds::Feeds,
     reading_mode: ReadingMode,
-    webtoon_textures: HashMap<usize, (egui::TextureHandle, [usize; 2])>,
-    webtoon_sizes: HashMap<usize, [usize; 2]>,
-    webtoon_pending: HashSet<usize>,
-    webtoon_error: Option<String>,
-    webtoon_focus: usize,
+    webtoon: webtoon::Strip,
     webtoon_zoom: f32,
-    webtoon_session: u64,
+    /// Short message over the page and the time (egui seconds) it disappears.
+    reader_notice: Option<(String, f64)>,
     download_root: PathBuf,
     folder: storage::Folder,
     downloaded: HashMap<(String, String), PathBuf>,
@@ -1287,6 +1325,14 @@ struct ReaderApp {
     download_confirm: Option<DeleteConfirm>,
     online_loading_chapters: Option<usize>,
     loading_pages: Option<(usize, usize)>,
+    page_cache: pages::PageCache,
+    /// Chapter whose page list is being fetched ahead of time.
+    preloading_pages: Option<(usize, usize)>,
+    /// A failed preload is not repeated on every page; opening the chapter asks again.
+    preload_tried: Option<(usize, usize)>,
+    reading_session: ReadingSession,
+    /// Page shown by the fit-width view, which starts every new page at the top.
+    fit_width_page: Option<(usize, usize, usize)>,
     page_loading: bool,
     page_picker_open: bool,
     page_picker_page: usize,
@@ -1321,7 +1367,7 @@ struct ReaderApp {
     #[cfg(translation)]
     translation_batch_warm: bool,
     #[cfg(translation)]
-    translation_cache: HashMap<crate::translation::TranslationKey, TranslatedPageUi>,
+    translation_cache: HashMap<crate::translation::TranslationKey, PageTexture>,
     #[cfg(translation)]
     translation_order: VecDeque<crate::translation::TranslationKey>,
     #[cfg(translation)]
@@ -1334,33 +1380,23 @@ struct ReaderApp {
     /// Per-chapter progress (keyed by chapter CBZ path + source/target language).
     #[cfg(translation)]
     translation_chapters: HashMap<(PathBuf, String, String), ChapterTranslationUi>,
-    /// Pending page jump in Webtoon mode (0-based page index).
-    webtoon_scroll_to: Option<usize>,
 }
 
 impl ReaderApp {
-    fn new(cc: &eframe::CreationContext<'_>, library: PathBuf, initial_local: Vec<PathBuf>) -> Self {
-        ui_theme::install_fonts(&cc.egui_ctx);
+    fn new(ctx: &egui::Context, library: PathBuf, initial_local: Vec<PathBuf>) -> Self {
+        ui_theme::install_fonts(ctx);
         let settings_loaded = AppSettings::load();
         crate::i18n::set_language(settings_loaded.language);
         let saved_dark = settings_loaded.dark_theme;
         let saved_nsfw = settings_loaded.show_nsfw;
         let saved_fit = settings_loaded.fit_width;
         ui_theme::set_cover_corner_scale(settings_loaded.cover_corners.scale());
-        cc.egui_ctx
+        ctx
             .set_zoom_factor(settings_loaded.ui_scale_percent as f32 / 100.0);
-        let saved_mode = match settings_loaded.reader_mode {
-            settings::ReaderModeSetting::Ltr => ReadingMode::Ltr,
-            settings::ReaderModeSetting::Rtl => ReadingMode::Rtl,
-            settings::ReaderModeSetting::Webtoon => ReadingMode::Webtoon,
-        };
-        let saved_sort = match settings_loaded.library_sort {
-            settings::LibrarySortSetting::Alphabetical => LibrarySort::Alphabetical,
-            settings::LibrarySortSetting::Chapters => LibrarySort::Chapters,
-            settings::LibrarySortSetting::Recent => LibrarySort::Recent,
-        };
+        let saved_mode = reading_mode(&settings_loaded);
+        let saved_sort = library_sort(&settings_loaded);
         let palette = desktop::palette(&settings_loaded);
-        ui_theme::apply_visuals(&cc.egui_ctx, &palette);
+        ui_theme::apply_visuals(ctx, &palette);
 
         let mut local_paths = load_local_paths();
         let mut local_paths_changed = false;
@@ -1405,11 +1441,13 @@ impl ReaderApp {
             library,
             local_paths,
             local_picker: None,
+            backup: Default::default(),
             mangas: Vec::new(),
             selected_manga: None,
             selected_chapter: None,
             page: 0,
             page_error: None,
+            mark_error: None,
             current: None,
             current_key: None,
             fit_width: saved_fit,
@@ -1432,6 +1470,7 @@ impl ReaderApp {
             tab: Tab::Library,
             more_page: MorePage::Root,
             reader_open: false,
+            fullscreen: Default::default(),
             library_search_open: false,
             library_sort: saved_sort,
             dark_theme: saved_dark,
@@ -1458,6 +1497,7 @@ impl ReaderApp {
             ext_status: None,
             ext_tx,
             ext_rx,
+            stale_rx: Vec::new(),
             script_exts: script::load_script_extensions(),
             online_sources: Vec::new(),
             apk_sources,
@@ -1483,13 +1523,9 @@ impl ReaderApp {
             suggest_kind: SuggestKind::Popular,
             feeds: feeds::Feeds::default(),
             reading_mode: saved_mode,
-            webtoon_textures: HashMap::new(),
-            webtoon_sizes: HashMap::new(),
-            webtoon_pending: HashSet::new(),
-            webtoon_error: None,
-            webtoon_focus: 0,
+            webtoon: webtoon::Strip::default(),
             webtoon_zoom: WEBTOON_ZOOM_DEFAULT,
-            webtoon_session: 0,
+            reader_notice: None,
             download_root,
             folder,
             downloaded: HashMap::new(),
@@ -1502,6 +1538,11 @@ impl ReaderApp {
             download_confirm: None,
             online_loading_chapters: None,
             loading_pages: None,
+            page_cache: pages::PageCache::default(),
+            preloading_pages: None,
+            preload_tried: None,
+            reading_session: ReadingSession::default(),
+            fit_width_page: None,
             page_loading: false,
             page_picker_open: false,
             page_picker_page: 0,
@@ -1510,9 +1551,9 @@ impl ReaderApp {
             logo_texture: None,
             settings: settings_loaded,
             key_capture: None,
-            captcha: crate::captcha::start(cc.egui_ctx.clone()),
+            captcha: crate::captcha::start(ctx.clone()),
             #[cfg(translation)]
-            translation: crate::translation::TranslationService::new(cc.egui_ctx.clone()),
+            translation: crate::translation::TranslationService::new(ctx.clone()),
             #[cfg(translation)]
             translation_enabled: false,
             #[cfg(translation)]
@@ -1541,10 +1582,9 @@ impl ReaderApp {
             webtoon_translation_pages: Vec::new(),
             #[cfg(translation)]
             translation_chapters: HashMap::new(),
-            webtoon_scroll_to: None,
         };
         if !app.folder.unavailable { app.rescan_downloads(); }
-        app.reload_library();
+        app.reload_library(ctx);
         app.rebuild_online_sources();
         // Debug/testing hook (used by offscreen smoke tests and UI screenshots).
         if let Ok(page) = std::env::var("MIHON_RS_TEST_PAGE") {
@@ -1590,7 +1630,7 @@ impl ReaderApp {
                         app.tab = Tab::Library;
                         if std::env::var_os("MIHON_RS_TEST_BATCH_TRANSLATE").is_some() {
                             app.toggle_chapter_batch_translation(
-                                &cc.egui_ctx,
+                                ctx,
                                 manga_idx,
                                 chapter_idx,
                             );
@@ -1622,14 +1662,14 @@ impl ReaderApp {
                     chapter
                 };
                 if !chapter.is_empty() {
-                    app.open_downloaded_chapter(&cc.egui_ctx, &manga, &chapter);
+                    app.open_downloaded_chapter(ctx, &manga, &chapter);
                     if std::env::var_os("MIHON_RS_TEST_TRANSLATE").is_some() {
-                        app.toggle_translation(&cc.egui_ctx);
+                        app.toggle_translation(ctx);
                     }
                     if let Ok(page) = std::env::var("MIHON_RS_TEST_JUMP_PAGE") {
                         if let Ok(page) = page.parse::<usize>() {
                             if page >= 1 {
-                                app.jump_to_page(&cc.egui_ctx, page - 1);
+                                app.jump_to_page(ctx, page - 1);
                             }
                         }
                     }
@@ -1651,7 +1691,7 @@ impl ReaderApp {
     #[cfg(translation)]
     fn reader_page_index(&self) -> usize {
         if self.reading_mode == ReadingMode::Webtoon {
-            self.webtoon_focus
+            self.webtoon.focus
         } else {
             self.page
         }
@@ -1725,7 +1765,7 @@ impl ReaderApp {
     fn evict_translation_cache(&mut self) {
         while self.translation_cache.len() > TRANSLATION_CACHE_LIMIT {
             let victim = if self.reading_mode == ReadingMode::Webtoon {
-                let focus = self.webtoon_focus;
+                let focus = self.webtoon.focus;
                 let keep = &self.webtoon_translation_pages;
                 let chapter = self.chapter();
                 self.translation_cache
@@ -1843,26 +1883,16 @@ impl ReaderApp {
                     }
                     let size = [page.image.width() as usize, page.image.height() as usize];
                     let color = egui::ColorImage::from_rgb(size, page.image.as_raw());
-                    let texture = ctx.load_texture(
-                        format!("translated-{}-{}-{}", response.id, size[0], size[1]),
-                        color,
-                        egui::TextureOptions::LINEAR,
-                    );
+                    let texture = PageTexture::upload(ctx, "translated-page", color);
                     self.translation_errors.remove(&response.key);
-                    self.translation_cache.insert(
-                        response.key.clone(),
-                        TranslatedPageUi { texture, size },
-                    );
+                    self.translation_cache.insert(response.key.clone(), texture);
                     self.translation_order.push_back(response.key.clone());
                     self.evict_translation_cache();
                     if self.reading_mode != ReadingMode::Webtoon
                         && self.current_translation_key().as_ref() == Some(&response.key)
                     {
                         if let Some(cached) = self.translation_cache.get(&response.key) {
-                            self.current = Some(CurrentPage {
-                                texture: cached.texture.clone(),
-                                size: cached.size,
-                            });
+                            self.current = Some(cached.clone());
                             self.current_key = self.page_ui_key();
                             self.page_loading = false;
                             self.page_error = None;
@@ -1921,10 +1951,7 @@ impl ReaderApp {
             return;
         }
         if let Some(cached) = self.translation_cache.get(&key).cloned() {
-            self.current = Some(CurrentPage {
-                texture: cached.texture,
-                size: cached.size,
-            });
+            self.current = Some(cached);
             self.current_key = self.page_ui_key();
             self.page_loading = false;
             self.page_error = None;
@@ -2591,8 +2618,10 @@ impl ReaderApp {
     }
 
     fn poll_extensions(&mut self, ctx: &egui::Context) {
-        while let Ok(message) = self.ext_rx.try_recv() {
+        let mut listed = false;
+        while let Some(message) = self.next_message() {
             touch_ui_activity();
+            listed |= matches!(message, ExtMsg::ChaptersDone { .. });
             match message {
                 ExtMsg::StoreFetched { url, result } => {
                     match result {
@@ -2709,9 +2738,16 @@ impl ReaderApp {
                         }
                     }
                 }
-                ExtMsg::ChaptersDone { manga_idx, result } => {
+                ExtMsg::ChaptersDone { title, result } => {
+                    let Some(manga_idx) = self.find_title(&title) else {
+                        continue;
+                    };
                     if self.online_loading_chapters == Some(manga_idx) {
                         self.online_loading_chapters = None;
+                    }
+                    // A repeated request must not replace the list the reader is using.
+                    if self.mangas[manga_idx].chapters.is_some() {
+                        continue;
                     }
                     match result {
                         Ok(OnlineChapters { meta, chapters: raw_chapters }) => {
@@ -2851,6 +2887,10 @@ impl ReaderApp {
                                 manga.chapter_count = total;
                                 manga.chapters = Some(chapters);
                             }
+                            // Page lists requested for the previous chapter list no longer count.
+                            self.loading_pages = self.loading_pages.filter(|(idx, _)| *idx != manga_idx);
+                            self.preloading_pages =
+                                self.preloading_pages.filter(|(idx, _)| *idx != manga_idx);
                             let library_key = self.mangas.get(manga_idx).and_then(|manga| {
                                 if manga.online_source.is_some() {
                                     Some((manga.name.clone(), manga.online_url.clone()))
@@ -2896,36 +2936,47 @@ impl ReaderApp {
                                             self.open_chapter(ctx, chapter_idx, saved_page);
                                         } else {
                                             self.page_error = Some(crate::trf!("Bölüm bulunamadı: {chapter_name}", "Chapter not found: {chapter_name}"));
+                                            self.open_archive_instead(ctx, manga_idx, &chapter_name);
                                         }
                                     }
                                 }
                             }
                         }
                         Err(error) => {
-                            if let Some(manga) = self.mangas.get_mut(manga_idx) {
-                                manga.chapter_count = 0;
-                                manga.chapters = Some(Vec::new());
-                            }
-                            if self
+                            let pending = self
                                 .pending_history_open
-                                .as_ref()
-                                .is_some_and(|(idx, _, _)| *idx == manga_idx)
-                            {
-                                self.pending_history_open = None;
-                            }
+                                .take_if(|(idx, _, _)| *idx == manga_idx);
                             if self.selected_manga == Some(manga_idx) {
                                 self.page_error = Some(error);
+                                if let Some((_, chapter_name, _)) = pending {
+                                    self.open_archive_instead(ctx, manga_idx, &chapter_name);
+                                }
                             }
                         }
                     }
                 }
                 ExtMsg::PagesDone {
-                    manga_idx,
+                    title,
                     chapter_idx,
+                    chapter_url,
                     result,
                 } => {
+                    let Some(manga_idx) = self.find_title(&title) else {
+                        continue;
+                    };
                     if self.loading_pages == Some((manga_idx, chapter_idx)) {
                         self.loading_pages = None;
+                    }
+                    if self.preloading_pages == Some((manga_idx, chapter_idx)) {
+                        self.preloading_pages = None;
+                    }
+                    let same_chapter = self.mangas[manga_idx]
+                        .chapters
+                        .as_ref()
+                        .and_then(|chapters| chapters.get(chapter_idx))
+                        .is_some_and(|chapter| chapter.online_url.as_ref() == Some(&chapter_url));
+                    if !same_chapter {
+                        continue;
                     }
                     let is_selected = self.selected_manga == Some(manga_idx)
                         && self.selected_chapter == Some(chapter_idx);
@@ -2940,7 +2991,8 @@ impl ReaderApp {
                                 .and_then(|chapters| chapters.get_mut(chapter_idx))
                             {
                                 chapter.pages = urls.into_iter().map(PageRef::Remote).collect();
-                                chapter.pages_loaded = true;
+                                // An empty answer is asked for again the next time.
+                                chapter.pages_loaded = !chapter.pages.is_empty();
                                 chapter.error = None;
                                 total = chapter.pages.len();
                                 chapter_name = chapter.name.clone();
@@ -2956,29 +3008,17 @@ impl ReaderApp {
                                     if self.reading_mode == ReadingMode::Webtoon {
                                         self.current = None;
                                         self.current_key = None;
-                                        self.webtoon_textures.clear();
-                                        self.webtoon_sizes.clear();
-                                        self.webtoon_pending.clear();
-                                        self.webtoon_error = None;
-                                        self.webtoon_focus = 0;
-                                        self.webtoon_session += 1;
-                                        self.webtoon_request_page(ctx, 0);
+                                        self.webtoon.open(self.page);
                                     } else {
                                         self.load_page(ctx);
                                     }
                                 }
+                            } else if self.reader_open && self.reading_mode != ReadingMode::Webtoon {
+                                self.load_neighbours(ctx);
                             }
                         }
                         Err(error) => {
-                            if let Some(chapter) = self
-                                .mangas
-                                .get_mut(manga_idx)
-                                .and_then(|manga| manga.chapters.as_mut())
-                                .and_then(|chapters| chapters.get_mut(chapter_idx))
-                            {
-                                chapter.pages_loaded = true;
-                                chapter.error = Some(error.clone());
-                            }
+                            // The chapter stays unloaded, so opening it again retries.
                             if is_selected {
                                 self.current = None;
                                 self.current_key = None;
@@ -2997,19 +3037,9 @@ impl ReaderApp {
                     let selected = self.selected_manga == Some(manga_idx)
                         && self.selected_chapter == Some(chapter_idx);
                     if selected && self.reader_open && self.reading_mode == ReadingMode::Webtoon {
-                        self.webtoon_pending.remove(&page);
-                        match result {
-                            Ok(bitmap) => {
-                                let (texture, size) = page_texture_from_bitmap(ctx, key, bitmap);
-                                self.webtoon_store_texture(page, texture, size);
-                                self.webtoon_error = None;
-                            }
-                            Err(error) => {
-                                self.webtoon_error = Some(error);
-                            }
-                        }
-                    } else if self.current_key == Some(key) && selected && self.page == page {
-                        self.set_page_image(ctx, key, result);
+                        self.webtoon_page_fetched(ctx, page, result);
+                    } else {
+                        self.paged_page_fetched(ctx, key, result);
                     }
                 }
                 ExtMsg::UpdatesProgress { done, total } => {
@@ -3194,22 +3224,22 @@ impl ReaderApp {
                 }
                 ExtMsg::GlobalSourceDone {
                     generation,
-                    source_idx,
+                    source_id,
                     result,
                 } => {
                     if generation != self.global_gen {
                         continue;
                     }
-                    if !self.global_sources.contains(&source_idx)
+                    if !self.global_sources.contains(&source_id)
                         || self
                             .global_results
                             .iter()
-                            .any(|done| done.source_idx == source_idx)
+                            .any(|done| done.source_id == source_id)
                     {
                         continue;
                     }
                     self.global_results.push(GlobalSourceDone {
-                        source_idx,
+                        source_id,
                         result,
                     });
                     if self.global_results.len() >= self.global_sources.len() {
@@ -3253,6 +3283,9 @@ impl ReaderApp {
                     }
                 }
             }
+        }
+        if listed {
+            self.adopt_old_downloads();
         }
     }
 
@@ -3318,8 +3351,8 @@ impl ReaderApp {
         });
     }
 
-    fn reload_library(&mut self) {
-        self.mangas.clear();
+    fn reload_library(&mut self, ctx: &egui::Context) {
+        let previous = std::mem::take(&mut self.mangas);
         match local::scan_library_with_paths(&self.library, &self.local_paths) {
             Ok(mangas) => {
                 self.library_error = None;
@@ -3366,6 +3399,7 @@ impl ReaderApp {
                 source_label: entry.source_label,
             });
         }
+        self.keep_open_title(ctx, previous);
     }
 
     fn open_local_picker(&mut self, mode: LocalPickerMode) {
@@ -3449,7 +3483,7 @@ impl ReaderApp {
             save_hidden_local(&self.hidden_local);
         }
         if added > 0 || hidden_changed {
-            self.reload_library();
+            self.reload_library(ctx);
             ctx.request_repaint();
         }
         if added == 0 && !errors.is_empty() {
@@ -3458,11 +3492,11 @@ impl ReaderApp {
         Ok(added)
     }
 
-    fn remove_local_source(&mut self, index: usize) {
+    fn remove_local_source(&mut self, ctx: &egui::Context, index: usize) {
         if index < self.local_paths.len() {
             self.local_paths.remove(index);
             save_local_paths(&self.local_paths);
-            self.reload_library();
+            self.reload_library(ctx);
         }
     }
 
@@ -3476,6 +3510,14 @@ impl ReaderApp {
         let mut select: Option<Option<PathBuf>> = None;
         let mut add_path: Option<PathBuf> = None;
         let mut new_mode: Option<LocalPickerMode> = None;
+        let backup = picker.backup;
+        let accepts = |path: &Path| {
+            if backup {
+                path.extension().is_some_and(|ext| ext == "mihon-backup")
+            } else {
+                local::is_supported_local_file(path)
+            }
+        };
         let mut go_requested = false;
 
         let mut dirs: Vec<(String, PathBuf)> = Vec::new();
@@ -3491,7 +3533,7 @@ impl ReaderApp {
                     let path = entry.path();
                     if path.is_dir() {
                         dirs.push((name, path));
-                    } else if path.is_file() && local::is_supported_local_file(&path) {
+                    } else if path.is_file() && accepts(&path) {
                         files.push((name, path));
                     }
                 }
@@ -3501,482 +3543,336 @@ impl ReaderApp {
         dirs.sort_by(|a, b| local::natural_cmp(&a.0, &b.0));
         files.sort_by(|a, b| local::natural_cmp(&a.0, &b.0));
 
-        egui::Area::new(egui::Id::new("local_picker_backdrop"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(ctx.screen_rect().min)
-            .show(ctx, |ui| {
-                let (rect, response) =
-                    ui.allocate_exact_size(ctx.screen_rect().size(), egui::Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(165));
-                if response.clicked() {
-                    close = true;
+        let title = match (backup, picker.mode) {
+            (true, LocalPickerMode::Folder) => {
+                desktop::tr("Yedekleme klasörü", "Choose a backup folder")
+            }
+            (true, LocalPickerMode::File) => desktop::tr("Yedeği aç", "Open a backup"),
+            _ => crate::i18n::t("Yerel manga ekle"),
+        };
+        let rows = dirs.len()
+            + if picker.mode == LocalPickerMode::File {
+                files.len()
+            } else {
+                0
+            };
+        let dismiss = modal::show(ctx, "file-picker", &pal, 680., title, |ui, _| {
+            ui.horizontal_wrapped(|ui| {
+                if !backup {
+                    for (mode, label) in [
+                        (LocalPickerMode::File, crate::i18n::t("Dosya")),
+                        (LocalPickerMode::Folder, crate::i18n::t("Klasör")),
+                    ] {
+                        if ui_theme::chip(ui, &pal, label, picker.mode == mode).clicked() {
+                            new_mode = Some(mode);
+                        }
+                    }
+                    ui.add_space(8.);
+                    ui.separator();
+                    ui.add_space(8.);
+                }
+                for (label, path) in picker.shortcuts.iter().chain(picker.roots.iter()) {
+                    if ui_theme::m3_button(ui, &pal, ButtonKind::Text, label, None, true).clicked()
+                    {
+                        navigate = Some(path.clone());
+                    }
+                    ui.add_space(4.0);
                 }
             });
-        let card_w = 660.0_f32.min(ctx.screen_rect().width() - 28.0);
-        let max_h = (ctx.screen_rect().height() - 36.0).max(380.0);
-        let list_h = (max_h - 450.0).clamp(100.0, 250.0);
-        egui::Area::new(egui::Id::new("local_picker_card"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(pal.surface_high)
-                    .rounding(egui::Rounding::same(24.0))
-                    .stroke(egui::Stroke::new(1.0, pal.outline_variant))
-                    .shadow(egui::epaint::Shadow {
-                        offset: egui::vec2(0.0, 8.0),
-                        blur: 28.0,
-                        spread: 0.0,
-                        color: egui::Color32::from_black_alpha(150),
-                    })
-                    .inner_margin(egui::Margin::same(20.0))
-                    .show(ui, |ui| {
-                        ui.set_width(card_w - 40.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("local_picker_scroll")
-                            .max_height(max_h - 36.0)
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                        ui.set_width(card_w - 58.0);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(crate::i18n::t("Yerel manga ekle"))
-                                    .font(ui_theme::font_bold(19.0))
-                                    .color(pal.on_surface),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui_theme::icon_button(
-                                        ui,
-                                        &pal,
-                                        Icon::Close,
-                                        crate::i18n::t("Kapat"),
-                                    )
-                                    .clicked()
-                                    {
-                                        close = true;
-                                    }
-                                },
-                            );
-                        });
-                        ui.add_space(2.0);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(crate::i18n::t(
-                                    "Desteklenen biçimler: CBZ, CBR, CB7, CBT, ZIP, RAR, 7Z, TAR, EPUB ve resim dosyaları.",
-                                ))
-                                .font(ui_theme::font_regular(12.0))
-                                .color(pal.on_surface_variant),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            if ui_theme::chip(
-                                ui,
-                                &pal,
-                                crate::i18n::t("Dosya"),
-                                picker.mode == LocalPickerMode::File,
-                            )
-                            .clicked()
-                            {
-                                new_mode = Some(LocalPickerMode::File);
-                            }
-                            ui.add_space(2.0);
-                            if ui_theme::chip(
-                                ui,
-                                &pal,
-                                crate::i18n::t("Klasör"),
-                                picker.mode == LocalPickerMode::Folder,
-                            )
-                            .clicked()
-                            {
-                                new_mode = Some(LocalPickerMode::Folder);
-                            }
-                            ui.add_space(8.0);
-                            let hint = if picker.mode == LocalPickerMode::File {
-                                crate::i18n::t("Bir CBZ/CBR/CB7/CBT/EPUB veya resim dosyası seçin.")
-                            } else {
-                                crate::i18n::t("Bir manga klasörü ya da manga klasörlerini içeren bir üst klasör seçin.")
-                            };
-                            ui.label(
-                                egui::RichText::new(hint)
-                                    .font(ui_theme::font_regular(11.5))
-                                    .color(pal.on_surface_variant),
-                            );
-                        });
-                        ui.add_space(8.0);
-                        ui.horizontal_wrapped(|ui| {
-                            for (label, path) in picker.shortcuts.iter().chain(picker.roots.iter())
-                            {
-                                if ui_theme::m3_button(
-                                    ui,
-                                    &pal,
-                                    ButtonKind::Tonal,
-                                    label,
-                                    None,
-                                    true,
-                                )
-                                .clicked()
-                                {
-                                    navigate = Some(path.clone());
-                                }
-                                ui.add_space(4.0);
-                            }
-                        });
-                        ui.add_space(6.0);
-                        let mut go_clicked = false;
-                        ui.horizontal(|ui| {
-                            if ui_theme::icon_button(
-                                ui,
-                                &pal,
-                                Icon::Back,
-                                crate::i18n::t("Yukarı"),
-                            )
-                            .clicked()
-                            {
-                                if let Some(parent) = picker.dir.parent() {
-                                    navigate = Some(parent.to_path_buf());
-                                }
-                            }
-                            let edit_w = (ui.available_width() - 64.0).max(120.0);
-                            let response = ui.add_sized(
-                                [edit_w, 34.0],
-                                egui::TextEdit::singleline(&mut picker.path_edit)
-                                    .font(ui_theme::font_regular(13.0))
-                                    .hint_text(crate::i18n::t("Yol")),
-                            );
-                            if response.lost_focus()
-                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                            {
-                                go_clicked = true;
-                            }
-                            if ui_theme::m3_button(
-                                ui,
-                                &pal,
-                                ButtonKind::Tonal,
-                                crate::i18n::t("Git"),
-                                None,
-                                true,
-                            )
-                            .clicked()
-                            {
-                                go_clicked = true;
-                            }
-                        });
-                        if go_clicked {
-                            go_requested = true;
-                        }
-                        if let Some(error) = &picker.error {
-                            ui.add_space(3.0);
-                            ui.add(
-                                egui::Label::new(
+            ui.add_space(6.0);
+            let mut go_clicked = false;
+            ui.horizontal(|ui| {
+                if ui_theme::icon_button(ui, &pal, Icon::Back, crate::i18n::t("Yukarı")).clicked()
+                {
+                    if let Some(parent) = picker.dir.parent() {
+                        navigate = Some(parent.to_path_buf());
+                    }
+                }
+                let edit_w = (ui.available_width() - 82.0).max(120.0);
+                let response = ui.add_sized(
+                    [edit_w, 34.0],
+                    egui::TextEdit::singleline(&mut picker.path_edit)
+                        .vertical_align(egui::Align::Center)
+                        .font(ui_theme::font_regular(14.0))
+                        .hint_text(crate::i18n::t("Yol")),
+                );
+                if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    go_clicked = true;
+                }
+                if ui_theme::m3_button(
+                    ui,
+                    &pal,
+                    ButtonKind::Tonal,
+                    crate::i18n::t("Git"),
+                    None,
+                    true,
+                )
+                .clicked()
+                {
+                    go_clicked = true;
+                }
+            });
+            if go_clicked {
+                go_requested = true;
+            }
+            if let Some(error) = &picker.error {
+                ui.add_space(3.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(error)
+                            .font(ui_theme::font_regular(12.0))
+                            .color(pal.error),
+                    )
+                    .wrap(),
+                );
+            }
+            ui.add_space(6.0);
+            // Leave room below the list for its frame, selection summary and actions.
+            let list_h = (ui.available_height() - 132.)
+                .clamp(76., 310.)
+                .min((rows as f32 * 38.).max(76.));
+            egui::Frame::none()
+                .fill(pal.surface_low)
+                .stroke((1., pal.outline_variant))
+                .rounding(egui::Rounding::same(9.0))
+                .inner_margin(egui::Margin::same(6.0))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("local_picker_list")
+                        .max_height(list_h)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if let Some(error) = &read_error {
+                                ui.add_space(6.0);
+                                ui.label(
                                     egui::RichText::new(error)
                                         .font(ui_theme::font_regular(12.0))
                                         .color(pal.error),
-                                )
-                                .wrap(),
-                            );
-                        }
-                        ui.add_space(6.0);
-                        egui::Frame::none()
-                            .fill(pal.surface_container)
-                            .rounding(egui::Rounding::same(14.0))
-                            .inner_margin(egui::Margin::same(6.0))
-                            .show(ui, |ui| {
-                                egui::ScrollArea::vertical()
-                                    .id_salt("local_picker_list")
-                                    .max_height(list_h)
-                                    .auto_shrink([false, false])
-                                    .show(ui, |ui| {
-                                        if let Some(error) = &read_error {
-                                            ui.add_space(6.0);
-                                            ui.label(
-                                                egui::RichText::new(error)
-                                                    .font(ui_theme::font_regular(12.0))
-                                                    .color(pal.error),
-                                            );
-                                            return;
-                                        }
-                                        let mut any = false;
-                                        for (name, path) in &dirs {
-                                            any = true;
-                                            let is_selected =
-                                                picker.selected.as_deref() == Some(path.as_path());
-                                            let (rect, response) = ui.allocate_exact_size(
-                                                egui::vec2(ui.available_width(), 32.0),
-                                                egui::Sense::click(),
-                                            );
-                                            if is_selected {
-                                                ui.painter().rect_filled(
-                                                    rect,
-                                                    egui::Rounding::same(8.0),
-                                                    pal.secondary_container,
-                                                );
-                                            } else if response.hovered() {
-                                                ui.painter().rect_filled(
-                                                    rect,
-                                                    egui::Rounding::same(8.0),
-                                                    pal.surface_high,
-                                                );
-                                            }
-                                            let fg = if is_selected {
-                                                pal.on_secondary_container
-                                            } else {
-                                                pal.on_surface
-                                            };
-                                            let icon_color = if is_selected {
-                                                pal.on_secondary_container
-                                            } else {
-                                                pal.primary
-                                            };
-                                            ui_theme::paint_icon(
-                                                ui.painter(),
-                                                egui::Rect::from_center_size(
-                                                    egui::pos2(rect.left() + 19.0, rect.center().y),
-                                                    egui::vec2(18.0, 18.0),
-                                                ),
-                                                Icon::Folder,
-                                                icon_color,
-                                                1.7,
-                                            );
-                                            let font = ui_theme::font_medium(13.5);
-                                            let label = ui_theme::ellipsize(
-                                                ui.ctx(),
-                                                name,
-                                                &font,
-                                                (rect.width() - 48.0).max(40.0),
-                                            );
-                                            ui.painter().text(
-                                                egui::pos2(rect.left() + 36.0, rect.center().y),
-                                                egui::Align2::LEFT_CENTER,
-                                                label,
-                                                font,
+                                );
+                                return;
+                            }
+                            let mut any = false;
+                            for (name, path) in &dirs {
+                                any = true;
+                                let is_selected =
+                                    picker.selected.as_deref() == Some(path.as_path());
+                                let (rect, response) = ui.allocate_exact_size(
+                                    egui::vec2(ui.available_width(), 32.0),
+                                    egui::Sense::click(),
+                                );
+                                if is_selected {
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        egui::Rounding::same(8.0),
+                                        pal.secondary_container,
+                                    );
+                                } else if response.hovered() {
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        egui::Rounding::same(8.0),
+                                        pal.surface_high,
+                                    );
+                                }
+                                let fg = if is_selected {
+                                    pal.on_secondary_container
+                                } else {
+                                    pal.on_surface
+                                };
+                                let icon_color = if is_selected {
+                                    pal.on_secondary_container
+                                } else {
+                                    pal.primary
+                                };
+                                ui_theme::paint_icon(
+                                    ui.painter(),
+                                    egui::Rect::from_center_size(
+                                        egui::pos2(rect.left() + 19.0, rect.center().y),
+                                        egui::vec2(18.0, 18.0),
+                                    ),
+                                    Icon::Folder,
+                                    icon_color,
+                                    1.7,
+                                );
+                                let font = ui_theme::font_medium(14.0);
+                                let label = ui_theme::ellipsize(
+                                    ui.ctx(),
+                                    name,
+                                    &font,
+                                    (rect.width() - 48.0).max(40.0),
+                                );
+                                ui.painter().text(
+                                    egui::pos2(rect.left() + 36.0, rect.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    label,
+                                    font,
+                                    fg,
+                                );
+                                if response.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if picker.mode == LocalPickerMode::File {
+                                    if response.clicked() {
+                                        navigate = Some(path.clone());
+                                    }
+                                } else if response.double_clicked() {
+                                    navigate = Some(path.clone());
+                                } else if response.clicked() {
+                                    select = Some(Some(path.clone()));
+                                }
+                            }
+                            if picker.mode == LocalPickerMode::File {
+                                for (name, path) in &files {
+                                    any = true;
+                                    let is_selected =
+                                        picker.selected.as_deref() == Some(path.as_path());
+                                    let (rect, response) = ui.allocate_exact_size(
+                                        egui::vec2(ui.available_width(), 32.0),
+                                        egui::Sense::click(),
+                                    );
+                                    if is_selected {
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            egui::Rounding::same(8.0),
+                                            pal.secondary_container,
+                                        );
+                                    } else if response.hovered() {
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            egui::Rounding::same(8.0),
+                                            pal.surface_high,
+                                        );
+                                    }
+                                    let fg = if is_selected {
+                                        pal.on_secondary_container
+                                    } else {
+                                        pal.on_surface
+                                    };
+                                    let icon_color = if is_selected {
+                                        pal.on_secondary_container
+                                    } else {
+                                        pal.on_surface_variant
+                                    };
+                                    ui_theme::paint_icon(
+                                        ui.painter(),
+                                        egui::Rect::from_center_size(
+                                            egui::pos2(rect.left() + 19.0, rect.center().y),
+                                            egui::vec2(18.0, 18.0),
+                                        ),
+                                        Icon::File,
+                                        icon_color,
+                                        1.7,
+                                    );
+                                    let kind_note = if backup {
+                                        desktop::tr("Yedek", "Backup")
+                                    } else {
+                                        chapter_kind_hint(path)
+                                    };
+                                    let label_font = ui_theme::font_medium(14.0);
+                                    let note_font = ui_theme::font_regular(12.5);
+                                    let label = ui_theme::ellipsize(
+                                        ui.ctx(),
+                                        name,
+                                        &label_font,
+                                        (rect.width() - 130.0).max(40.0),
+                                    );
+                                    ui.painter().text(
+                                        egui::pos2(rect.left() + 36.0, rect.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        label,
+                                        label_font,
+                                        fg,
+                                    );
+                                    let note_w = ui.ctx().fonts(|fonts| {
+                                        fonts
+                                            .layout_no_wrap(
+                                                kind_note.to_string(),
+                                                note_font.clone(),
                                                 fg,
-                                            );
-                                            if response.hovered() {
-                                                ui.ctx().set_cursor_icon(
-                                                    egui::CursorIcon::PointingHand,
-                                                );
-                                            }
-                                            if picker.mode == LocalPickerMode::File {
-                                                if response.clicked() {
-                                                    navigate = Some(path.clone());
-                                                }
-                                            } else if response.double_clicked() {
-                                                navigate = Some(path.clone());
-                                            } else if response.clicked() {
-                                                select = Some(Some(path.clone()));
-                                            }
-                                        }
-                                        if picker.mode == LocalPickerMode::File {
-                                            for (name, path) in &files {
-                                                any = true;
-                                                let is_selected = picker.selected.as_deref()
-                                                    == Some(path.as_path());
-                                                let (rect, response) = ui.allocate_exact_size(
-                                                    egui::vec2(ui.available_width(), 32.0),
-                                                    egui::Sense::click(),
-                                                );
-                                                if is_selected {
-                                                    ui.painter().rect_filled(
-                                                        rect,
-                                                        egui::Rounding::same(8.0),
-                                                        pal.secondary_container,
-                                                    );
-                                                } else if response.hovered() {
-                                                    ui.painter().rect_filled(
-                                                        rect,
-                                                        egui::Rounding::same(8.0),
-                                                        pal.surface_high,
-                                                    );
-                                                }
-                                                let fg = if is_selected {
-                                                    pal.on_secondary_container
-                                                } else {
-                                                    pal.on_surface
-                                                };
-                                                let icon_color = if is_selected {
-                                                    pal.on_secondary_container
-                                                } else {
-                                                    pal.on_surface_variant
-                                                };
-                                                ui_theme::paint_icon(
-                                                    ui.painter(),
-                                                    egui::Rect::from_center_size(
-                                                        egui::pos2(
-                                                            rect.left() + 19.0,
-                                                            rect.center().y,
-                                                        ),
-                                                        egui::vec2(18.0, 18.0),
-                                                    ),
-                                                    Icon::File,
-                                                    icon_color,
-                                                    1.7,
-                                                );
-                                                let kind_note = chapter_kind_hint(path);
-                                                let label_font = ui_theme::font_medium(13.5);
-                                                let note_font = ui_theme::font_regular(10.5);
-                                                let label = ui_theme::ellipsize(
-                                                    ui.ctx(),
-                                                    name,
-                                                    &label_font,
-                                                    (rect.width() - 130.0).max(40.0),
-                                                );
-                                                ui.painter().text(
-                                                    egui::pos2(
-                                                        rect.left() + 36.0,
-                                                        rect.center().y,
-                                                    ),
-                                                    egui::Align2::LEFT_CENTER,
-                                                    label,
-                                                    label_font,
-                                                    fg,
-                                                );
-                                                let note_w = ui.ctx().fonts(|fonts| {
-                                                    fonts
-                                                        .layout_no_wrap(
-                                                            kind_note.to_string(),
-                                                            note_font.clone(),
-                                                            fg,
-                                                        )
-                                                        .size()
-                                                        .x
-                                                });
-                                                ui.painter().text(
-                                                    egui::pos2(
-                                                        rect.right() - 10.0 - note_w,
-                                                        rect.center().y,
-                                                    ),
-                                                    egui::Align2::LEFT_CENTER,
-                                                    kind_note,
-                                                    note_font,
-                                                    pal.on_surface_variant,
-                                                );
-                                                if response.hovered() {
-                                                    ui.ctx().set_cursor_icon(
-                                                        egui::CursorIcon::PointingHand,
-                                                    );
-                                                }
-                                                if response.double_clicked() {
-                                                    select = Some(Some(path.clone()));
-                                                    add_path = Some(path.clone());
-                                                } else if response.clicked() {
-                                                    select = Some(Some(path.clone()));
-                                                }
-                                            }
-                                        }
-                                        if !any {
-                                            ui.add_space(14.0);
-                                            ui.vertical_centered(|ui| {
-                                                let empty_text = if picker.mode
-                                                    == LocalPickerMode::File
-                                                {
-                                                    crate::i18n::t(
-                                                        "Bu klasörde desteklenen dosya yok.",
-                                                    )
-                                                } else {
-                                                    crate::i18n::t("Klasör boş.")
-                                                };
-                                                ui.label(
-                                                    egui::RichText::new(empty_text)
-                                                        .font(ui_theme::font_regular(12.5))
-                                                        .color(pal.on_surface_variant),
-                                                );
-                                            });
-                                            ui.add_space(14.0);
-                                        }
+                                            )
+                                            .size()
+                                            .x
                                     });
-                            });
-                        ui.add_space(8.0);
-                        let choice = picker.selected.clone();
-                        let choice_ok = match picker.mode {
-                            LocalPickerMode::File => choice.as_ref().is_some_and(|path| {
-                                path.is_file() && local::is_supported_local_file(path)
-                            }),
-                            LocalPickerMode::Folder => {
-                                choice.as_ref().is_some_and(|path| path.is_dir())
-                            }
-                        };
-                        let choice_text = choice
-                            .as_ref()
-                            .map(|path| path.display().to_string())
-                            .unwrap_or_else(|| "—".to_string());
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(crate::trf!(
-                                    "Seçili: {choice_text}",
-                                    "Selected: {choice_text}"
-                                ))
-                                .font(ui_theme::font_regular(12.0))
-                                .color(pal.on_surface_variant),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            let add_label = if picker.mode == LocalPickerMode::File {
-                                crate::i18n::t("Seçilen dosyayı ekle")
-                            } else {
-                                crate::i18n::t("Seçili klasörü ekle")
-                            };
-                            if ui_theme::m3_button(
-                                ui,
-                                &pal,
-                                ButtonKind::Filled,
-                                add_label,
-                                Some(Icon::Plus),
-                                choice_ok,
-                            )
-                            .clicked()
-                            {
-                                if let Some(path) = choice.clone() {
-                                    add_path = Some(path);
+                                    ui.painter().text(
+                                        egui::pos2(rect.right() - 10.0 - note_w, rect.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        kind_note,
+                                        note_font,
+                                        pal.on_surface_variant,
+                                    );
+                                    if response.hovered() {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if response.double_clicked() {
+                                        select = Some(Some(path.clone()));
+                                        add_path = Some(path.clone());
+                                    } else if response.clicked() {
+                                        select = Some(Some(path.clone()));
+                                    }
                                 }
                             }
-                            ui.add_space(4.0);
-                            if ui_theme::m3_button(
-                                ui,
-                                &pal,
-                                ButtonKind::Tonal,
-                                crate::i18n::t("Vazgeç"),
-                                None,
-                                true,
-                            )
-                            .clicked()
-                            {
-                                close = true;
-                            }
-                            if picker.mode == LocalPickerMode::Folder {
-                                ui.add_space(4.0);
-                                if ui_theme::m3_button(
-                                    ui,
-                                    &pal,
-                                    ButtonKind::Text,
-                                    crate::i18n::t("Bu klasörü ekle"),
-                                    Some(Icon::Folder),
-                                    true,
-                                )
-                                .clicked()
-                                {
-                                    add_path = Some(picker.dir.clone());
-                                }
+                            if !any {
+                                ui.add_space(14.0);
+                                ui.vertical_centered(|ui| {
+                                    let empty_text = if picker.mode == LocalPickerMode::File {
+                                        crate::i18n::t("Bu klasörde desteklenen dosya yok.")
+                                    } else {
+                                        crate::i18n::t("Klasör boş.")
+                                    };
+                                    ui.label(
+                                        egui::RichText::new(empty_text)
+                                            .font(ui_theme::font_regular(12.5))
+                                            .color(pal.on_surface_variant),
+                                    );
+                                });
+                                ui.add_space(14.0);
                             }
                         });
-                        ui.add_space(4.0);
-                        ui.label(
-                            egui::RichText::new(crate::i18n::t(
-                                "Dosyaları buraya sürükleyip bırakabilirsiniz.",
-                            ))
-                            .font(ui_theme::font_regular(11.0))
-                            .color(pal.on_surface_variant),
-                        );
-                            });
-                    });
-            });
-
+                });
+            ui.add_space(8.0);
+            let choice = picker.selected.clone();
+            let choice_ok = match picker.mode {
+                LocalPickerMode::File => choice
+                    .as_ref()
+                    .is_some_and(|path| path.is_file() && accepts(path)),
+                LocalPickerMode::Folder => choice.as_ref().is_some_and(|path| path.is_dir()),
+            };
+            let hint = if let Some(path) = &choice {
+                path.display().to_string()
+            } else if backup {
+                desktop::tr(
+                    "Bir .mihon-backup dosyası seçin.",
+                    "Choose a .mihon-backup file.",
+                )
+                .to_owned()
+            } else {
+                desktop::tr(
+                    "Arşiv, EPUB veya resim seçin.",
+                    "Choose a comic archive, EPUB or image.",
+                )
+                .to_owned()
+            };
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(&hint)
+                        .font(ui_theme::font_regular(13.))
+                        .color(pal.on_surface_variant),
+                )
+                .truncate(),
+            )
+            .on_hover_text(hint);
+            let label = match (backup, picker.mode) {
+                (true, LocalPickerMode::Folder) => desktop::tr("Yedek oluştur", "Create backup"),
+                (true, LocalPickerMode::File) => desktop::tr("Yedeği incele", "Review backup"),
+                (false, LocalPickerMode::Folder) => desktop::tr("Klasör ekle", "Add folder"),
+                (false, LocalPickerMode::File) => desktop::tr("Dosya ekle", "Add file"),
+            };
+            let (accept, cancel) = modal::actions(ui, &pal, label, ButtonKind::Filled, choice_ok);
+            if accept {
+                add_path = choice;
+            }
+            close |= cancel;
+        });
+        close |= dismiss;
         if let Some(mode) = new_mode {
             if picker.mode != mode {
                 picker.mode = mode;
@@ -4003,7 +3899,10 @@ impl ReaderApp {
             };
             if candidate.is_dir() {
                 navigate = Some(candidate);
-            } else if candidate.is_file() && local::is_supported_local_file(&candidate) {
+            } else if picker.mode == LocalPickerMode::File
+                && candidate.is_file()
+                && accepts(&candidate)
+            {
                 picker.dir = candidate
                     .parent()
                     .map(Path::to_path_buf)
@@ -4030,16 +3929,24 @@ impl ReaderApp {
         if let Some(dir) = navigate {
             picker.navigate(dir);
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            close = true;
+        if close {
+            modal::dismiss(ctx);
+            return;
         }
         if let Some(path) = add_path {
+            if backup {
+                modal::dismiss(ctx);
+                self.start_backup(ctx, picker.mode, path);
+                return;
+            }
             match self.add_local_paths(ctx, vec![path]) {
                 Ok(_) => close = true,
                 Err(error) => picker.error = Some(error),
             }
         }
-        if !close {
+        if close {
+            modal::dismiss(ctx);
+        } else {
             self.local_picker = Some(picker);
         }
     }
@@ -4185,97 +4092,26 @@ impl ReaderApp {
             self.library_confirm = None;
             return;
         };
-        let name = manga.name.clone();
-        let is_online = manga.online_source.is_some();
-        let message = if is_online {
-            crate::trf!("\"{name}\" kütüphaneden kaldırılsın mı? İndirilen bölümler ve okuma geçmişi silinmez.", "Remove \"{name}\" from library? Downloaded chapters and reading history will not be deleted.")
+        let message = if manga.online_source.is_some() {
+            desktop::tr(
+                "İndirilen bölümler ve okuma geçmişi korunur.",
+                "Your downloads and reading history will stay on this device.",
+            )
         } else {
-            crate::trf!("\"{name}\" kütüphaneden kaldırılsın mı? Diskteki dosya/klasör silinmez, yalnızca listeden gizlenir.", "Remove \"{name}\" from library? The file/folder on disk is not deleted, only hidden from the list.")
+            desktop::tr(
+                "Kitaplıktan gizlenir. Diskteki dosyalar korunur.",
+                "This hides the title from your library. Your files stay on disk.",
+            )
         };
-        let mut close = false;
-        let mut confirmed = false;
-        egui::Area::new(egui::Id::new("lib_confirm_backdrop"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(ctx.screen_rect().min)
-            .show(ctx, |ui| {
-                let (rect, response) =
-                    ui.allocate_exact_size(ctx.screen_rect().size(), egui::Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(150));
-                if response.clicked() {
-                    close = true;
-                }
-            });
-        let card_w = 380.0_f32.min(ctx.screen_rect().width() - 32.0);
-        egui::Area::new(egui::Id::new("lib_confirm_card"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(pal.surface_high)
-                    .rounding(egui::Rounding::same(24.0))
-                    .stroke(egui::Stroke::new(1.0, pal.outline_variant))
-                    .shadow(egui::epaint::Shadow {
-                        offset: egui::vec2(0.0, 8.0),
-                        blur: 28.0,
-                        spread: 0.0,
-                        color: egui::Color32::from_black_alpha(140),
-                    })
-                    .inner_margin(egui::Margin::same(22.0))
-                    .show(ui, |ui| {
-                        ui.set_width(card_w - 44.0);
-                        ui.label(
-                            egui::RichText::new(crate::i18n::t("Kütüphaneden sil"))
-                                .font(ui_theme::font_bold(19.0))
-                                .color(pal.on_surface),
-                        );
-                        ui.add_space(8.0);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(&message)
-                                    .font(ui_theme::font_regular(13.5))
-                                    .color(pal.on_surface_variant),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(18.0);
-                        ui.horizontal(|ui| {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui_theme::m3_button(
-                                        ui,
-                                        pal,
-                                        ButtonKind::Error,
-                                        crate::i18n::t("Kütüphaneden sil"),
-                                        Some(Icon::Trash),
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        confirmed = true;
-                                    }
-                                    ui.add_space(6.0);
-                                    if ui_theme::m3_button(
-                                        ui,
-                                        pal,
-                                        ButtonKind::Tonal,
-                                        crate::i18n::t("Vazgeç"),
-                                        None,
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        close = true;
-                                    }
-                                },
-                            );
-                        });
-                    });
-            });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            close = true;
-        }
+        let (confirmed, mut close) = modal::confirm(
+            ctx,
+            pal,
+            "library-remove",
+            desktop::tr("Kitaplıktan kaldır", "Remove from library"),
+            Some(&manga.name),
+            message,
+            desktop::tr("Kaldır", "Remove"),
+        );
         if confirmed {
             self.remove_from_library(manga_idx);
             close = true;
@@ -4288,12 +4124,12 @@ impl ReaderApp {
     fn chapter(&self) -> Option<&ChapterUi> {
         let manga = self.selected_manga?;
         let chapter = self.selected_chapter?;
-        self.mangas[manga].chapters.as_ref()?.get(chapter)
+        self.mangas.get(manga)?.chapters.as_ref()?.get(chapter)
     }
 
     fn chapter_at(&self, index: usize) -> Option<&ChapterUi> {
         let manga = self.selected_manga?;
-        self.mangas[manga].chapters.as_ref()?.get(index)
+        self.mangas.get(manga)?.chapters.as_ref()?.get(index)
     }
 
     fn open_manga(&mut self, ctx: &egui::Context, index: usize) {
@@ -4413,7 +4249,6 @@ impl ReaderApp {
             .online_url
             .clone()
             .filter(|_| !chapter.pages_loaded && error.is_none());
-        let online_memo = chapter.online_memo.clone();
         #[cfg(translation)]
         let chapter_downloadable =
             chapter.path.starts_with(&self.download_root) && !chapter.pages.is_empty();
@@ -4450,50 +4285,27 @@ impl ReaderApp {
             self.translation_enabled = enable_translation;
         }
         self.page_picker_open = false;
-        self.webtoon_scroll_to = None;
+        self.reader_notice = None;
         self.selected_chapter = Some(index);
         self.reader_open = true;
-        self.webtoon_textures.clear();
-        self.webtoon_sizes.clear();
-        self.webtoon_pending.clear();
-        self.webtoon_error = None;
-        self.webtoon_focus = 0;
-        self.webtoon_session += 1;
+        self.preload_tried = None;
+        self.reading_session = ReadingSession::open(self.progress.get(&manga_name, &chapter_name));
+        self.webtoon.open(page);
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
             "{chapter_name} - {manga_name} | mihon-rs"
         )));
-        if let Some(url) = online_url {
+        if online_url.is_some() {
             self.page = page;
             self.current = None;
             self.current_key = None;
             self.page_error = None;
             self.page_loading = false;
-            let source_id = self.mangas[manga_idx]
-                .online_source
-                .clone()
-                .unwrap_or_default();
-            let source = self
-                .online_sources
-                .iter()
-                .find(|source| source.id == source_id)
-                .cloned();
-            let pages_name = chapter_name.clone();
-            if self.loading_pages != Some((manga_idx, index)) {
-                self.loading_pages = Some((manga_idx, index));
-                let tx = self.ext_tx.clone();
-                let ctx2 = ctx.clone();
-                thread::spawn(move || {
-                    let result = match source {
-                        Some(source) => online_pages(&source, &url, &pages_name, &online_memo),
-                        None => Err(crate::trf!("'{source_id}' çevrimiçi kaynağı kullanılamıyor", "Online source '{source_id}' is unavailable")),
-                    };
-                    let _ = tx.send(ExtMsg::PagesDone {
-                        manga_idx,
-                        chapter_idx: index,
-                        result,
-                    });
-                    ctx2.request_repaint();
-                });
+            let target = (manga_idx, index);
+            let requested =
+                self.loading_pages == Some(target) || self.preloading_pages == Some(target);
+            self.loading_pages = Some(target);
+            if !requested {
+                self.spawn_page_list(ctx, target);
             }
             return;
         }
@@ -4513,7 +4325,7 @@ impl ReaderApp {
         self.current_key = None;
         if self.reading_mode == ReadingMode::Webtoon {
             self.current = None;
-            self.webtoon_request_page(ctx, 0);
+            self.webtoon.open(self.page);
         } else {
             self.load_page(ctx);
         }
@@ -4549,13 +4361,11 @@ impl ReaderApp {
         if let Some(tkey) = &translation_key {
             if let Some(cached) = self.translation_cache.get(tkey).cloned() {
                 self.current_key = Some(key);
-                self.current = Some(CurrentPage {
-                    texture: cached.texture,
-                    size: cached.size,
-                });
+                self.current = Some(cached);
                 self.page_loading = false;
                 self.page_error = None;
                 self.translation_shown = Some(tkey.clone());
+                self.load_neighbours(ctx);
                 return;
             }
         }
@@ -4563,39 +4373,19 @@ impl ReaderApp {
             return;
         }
         self.current_key = Some(key);
-        self.current = None;
         self.page_error = None;
+        let cached = self.show_cached_page(key);
         #[cfg(translation)]
         {
             self.translation_shown = None;
-        }
-        match page_ref {
-            PageRef::Local(page_name) => {
-                #[cfg(translation)]
-                if let Some(tkey) = translation_key {
-                    self.request_translation(ctx, tkey);
-                }
-                self.page_loading = true;
-                let tx = self.ext_tx.clone();
-                let ctx2 = ctx.clone();
-                let (manga_idx, chapter_idx, page) = key;
-                thread::spawn(move || {
-                    let result = local::read_page(&chapter_path, &page_name)
-                        .and_then(|bytes| decode_page_bitmap(&bytes));
-                    let _ = tx.send(ExtMsg::PageFetched {
-                        manga_idx,
-                        chapter_idx,
-                        page,
-                        result,
-                    });
-                    ctx2.request_repaint();
-                });
-            }
-            PageRef::Remote(_) => {
-                self.page_loading = true;
-                self.spawn_page_fetch(ctx, key, page_ref);
+            if let Some(tkey) = translation_key {
+                self.request_translation(ctx, tkey);
             }
         }
+        if !cached {
+            self.start_page_load(ctx, key);
+        }
+        self.load_neighbours(ctx);
     }
 
     fn spawn_page_fetch(
@@ -4656,105 +4446,12 @@ impl ReaderApp {
         });
     }
 
-    fn webtoon_request_page(&mut self, ctx: &egui::Context, page: usize) {
-        let (Some(manga_idx), Some(chapter_idx)) = (self.selected_manga, self.selected_chapter)
-        else {
-            return;
-        };
-        let total = self.chapter().map_or(0, |chapter| chapter.pages.len());
-        if page >= total
-            || self.webtoon_textures.contains_key(&page)
-            || self.webtoon_pending.contains(&page)
-        {
-            return;
-        }
-        let Some(page_ref) = self
-            .chapter_at(chapter_idx)
-            .and_then(|chapter| chapter.pages.get(page))
-            .cloned()
-        else {
-            return;
-        };
-        self.webtoon_error = None;
-        match page_ref {
-            PageRef::Local(page_name) => {
-                let path = self
-                    .chapter_at(chapter_idx)
-                    .map(|chapter| chapter.path.clone())
-                    .unwrap_or_default();
-                self.webtoon_pending.insert(page);
-                let tx = self.ext_tx.clone();
-                let ctx2 = ctx.clone();
-                thread::spawn(move || {
-                    let result = local::read_page(&path, &page_name)
-                        .and_then(|bytes| decode_page_bitmap(&bytes));
-                    let _ = tx.send(ExtMsg::PageFetched {
-                        manga_idx,
-                        chapter_idx,
-                        page,
-                        result,
-                    });
-                    ctx2.request_repaint();
-                });
-            }
-            PageRef::Remote(_) => {
-                self.webtoon_pending.insert(page);
-                self.spawn_page_fetch(ctx, (manga_idx, chapter_idx, page), page_ref);
-            }
-        }
-    }
-
-    /// Saves reading progress when the webtoon viewport actually moves to another page; merely
-    /// opening a chapter does not create a progress entry.
-    fn record_webtoon_progress(&mut self, page: usize) {
-        let (Some(manga_idx), Some(chapter_idx)) = (self.selected_manga, self.selected_chapter)
-        else {
-            return;
-        };
-        let total = self.chapter().map_or(0, |chapter| chapter.pages.len());
-        if total == 0 {
-            return;
-        }
-        let page = page.min(total - 1);
-        self.page = page;
-        let manga_name = self.mangas[manga_idx].name.clone();
-        let chapter_name = self
-            .chapter_at(chapter_idx)
-            .map(|chapter| chapter.name.clone())
-            .unwrap_or_default();
-        if progress_entry_is_started(page, total) {
-            self.remember_source(manga_idx);
-            self.progress.set(&manga_name, &chapter_name, page, total);
-        }
-    }
-
-    fn webtoon_store_texture(&mut self, page: usize, texture: egui::TextureHandle, size: [usize; 2]) {
-        self.webtoon_sizes.insert(page, size);
-        self.webtoon_textures.insert(page, (texture, size));
-        // Keep only a small window of decoded pages around the visible one; dimensions stay in
-        // `webtoon_sizes` so the scroll layout is stable and evicted pages can be re-decoded.
-        while self.webtoon_textures.len() > WEBTOON_TEXTURE_LIMIT {
-            let focus = self.webtoon_focus;
-            let victim = self
-                .webtoon_textures
-                .keys()
-                .copied()
-                .filter(|&index| index != page)
-                .max_by_key(|&index| (index.abs_diff(focus), u8::from(index < focus)));
-            let Some(victim) = victim else {
-                break;
-            };
-            self.webtoon_textures.remove(&victim);
-        }
-    }
-
     fn set_reading_mode(&mut self, ctx: &egui::Context, mode: ReadingMode) {
         if self.reading_mode == mode {
             return;
         }
         self.reading_mode = mode;
         self.page_picker_open = false;
-        self.webtoon_scroll_to = None;
         self.settings.reader_mode = match mode {
             ReadingMode::Ltr => settings::ReaderModeSetting::Ltr,
             ReadingMode::Rtl => settings::ReaderModeSetting::Rtl,
@@ -4768,12 +4465,8 @@ impl ReaderApp {
             self.translation_shown = None;
             self.webtoon_translation_pages.clear();
         }
-        self.webtoon_textures.clear();
-        self.webtoon_sizes.clear();
-        self.webtoon_pending.clear();
-        self.webtoon_error = None;
-        self.webtoon_focus = 0;
-        self.webtoon_session += 1;
+        self.webtoon.open(self.page);
+        self.page_cache.clear();
         let total = self.chapter().map_or(0, |chapter| chapter.pages.len());
         if total == 0 {
             return;
@@ -4791,7 +4484,6 @@ impl ReaderApp {
             ReadingMode::Webtoon => {
                 self.current = None;
                 self.current_key = None;
-                self.webtoon_request_page(ctx, 0);
             }
             ReadingMode::Ltr | ReadingMode::Rtl => {
                 self.current = None;
@@ -4812,37 +4504,24 @@ impl ReaderApp {
         }
     }
 
-    fn set_page_image(
-        &mut self,
-        ctx: &egui::Context,
-        key: (usize, usize, usize),
-        result: Result<egui::ColorImage, String>,
-    ) {
-        self.page_loading = false;
-        if self.current_key != Some(key) {
-            return;
-        }
+    fn set_page_image(&mut self, key: (usize, usize, usize)) {
         #[cfg(translation)]
         if self.translation_enabled {
             if let Some(tkey) = self.current_translation_key() {
                 if self.translation_cache.contains_key(&tkey) {
+                    self.page_loading = false;
                     return;
                 }
             }
         }
-        match result {
-            Ok(bitmap) => {
-                let (texture, size) = page_texture_from_bitmap(ctx, key, bitmap);
-                self.current = Some(CurrentPage { texture, size });
-                self.page_error = None;
-            }
-            Err(error) => self.page_error = Some(error),
+        if self.show_cached_page(key) {
+            self.page_error = None;
         }
     }
 
     fn reader_current_page_index(&self) -> usize {
         if self.reading_mode == ReadingMode::Webtoon {
-            self.webtoon_focus
+            self.webtoon.focus
         } else {
             self.page
         }
@@ -4854,7 +4533,7 @@ impl ReaderApp {
             return;
         }
         if self.reading_mode == ReadingMode::Webtoon {
-            self.webtoon_scroll_to = Some(page);
+            self.webtoon_jump(page);
             ctx.request_repaint();
         } else {
             self.show_page(ctx, page);
@@ -4862,43 +4541,63 @@ impl ReaderApp {
     }
 
     fn show_page(&mut self, ctx: &egui::Context, page: usize) {
-        let Some(chapter) = self.chapter() else {
-            return;
-        };
-        let total = chapter.pages.len();
+        let total = self.chapter().map_or(0, |chapter| chapter.pages.len());
         if page >= total {
             return;
         }
-        let Some(manga_idx) = self.selected_manga else {
-            return;
-        };
-        let Some(chapter_idx) = self.selected_chapter else {
-            return;
-        };
-        let manga_name = self.mangas[manga_idx].name.clone();
-        let chapter_name = chapter.name.clone();
         self.page = page;
-        if progress_entry_is_started(page, total) {
-            self.remember_source(manga_idx);
-            self.progress.set(&manga_name, &chapter_name, page, total);
-        }
+        self.reading_session.pending = Some(page);
         self.load_page(ctx);
-        let _ = chapter_idx;
     }
 
     fn next_page(&mut self, ctx: &egui::Context) {
         let total = self.chapter().map_or(0, |c| c.pages.len());
-        if self.page + 1 < total {
+        if self.page.saturating_add(1) < total {
             self.show_page(ctx, self.page + 1);
         } else {
+            if total == 1 && self.current.is_some() {
+                // There is no page turn to record, so moving on is what finishes it.
+                self.reading_session.pending = Some(self.page);
+                self.record_displayed_page(true);
+            }
+            self.next_chapter_or_notice(ctx);
+        }
+    }
+
+    fn next_chapter_or_notice(&mut self, ctx: &egui::Context) {
+        if self.selected_chapter.is_some_and(|index| self.chapter_at(index + 1).is_some()) {
             self.jump_chapter(ctx, 1);
+        } else {
+            self.reader_notice = Some((no_newer_chapters(), ctx.input(|i| i.time) + 2.5));
         }
     }
 
     fn prev_page(&mut self, ctx: &egui::Context) {
         if self.page > 0 {
             self.show_page(ctx, self.page - 1);
+        } else if let Some(previous) = self.selected_chapter.and_then(|index| index.checked_sub(1)) {
+            self.open_chapter(ctx, previous, pages::LAST_PAGE);
         }
+    }
+
+    fn record_displayed_page(&mut self, loaded: bool) {
+        let total = self.chapter().map_or(0, |chapter| chapter.pages.len());
+        if self.reading_session.displayed(self.page, total, loaded) {
+            self.record_progress(self.page, total);
+        }
+    }
+
+    fn record_progress(&mut self, page: usize, total: usize) {
+        let (Some(manga_idx), Some(chapter_name)) =
+            (self.selected_manga, self.chapter().map(|chapter| chapter.name.clone()))
+        else {
+            return;
+        };
+        let manga_name = self.mangas[manga_idx].name.clone();
+        if let Err(error) = self.remember_source(manga_idx) {
+            eprintln!("Could not save reading source: {error}");
+        }
+        self.progress.set(&manga_name, &chapter_name, page, total);
     }
 
     fn jump_chapter(&mut self, ctx: &egui::Context, dir: i32) {
@@ -4910,16 +4609,15 @@ impl ReaderApp {
             return;
         }
         let target = target as usize;
-        let Some(target_chapter) = self.chapter_at(target) else {
+        if self.chapter_at(target).is_none() {
             return;
-        };
-        let pages = target_chapter.pages.len();
+        }
         // Webtoon (and fit-width) chapters open at the top in both directions; only paged
         // reading enters a previous chapter at its last page.
         let page = if self.reading_mode == ReadingMode::Webtoon || self.fit_width {
             0
         } else if dir < 0 {
-            pages.saturating_sub(1)
+            pages::LAST_PAGE
         } else {
             0
         };
@@ -5202,220 +4900,108 @@ impl ReaderApp {
             .as_ref()
             .filter(|(idx, _)| *idx == manga_idx)
             .map(|(_, limit)| *limit);
-        let mut close = false;
-        let mut choose: Option<Option<usize>> = None;
-        let mut start_now: Option<Option<usize>> = None;
+        let mut choose = None;
+        let mut start_now = None;
         let mut back_to_choices = false;
-        egui::Area::new(egui::Id::new("batch_dialog_backdrop"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(ctx.screen_rect().min)
-            .show(ctx, |ui| {
-                let (rect, response) =
-                    ui.allocate_exact_size(ctx.screen_rect().size(), egui::Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(150));
-                if response.clicked() {
-                    close = true;
+        let heading = if confirm_choice.is_some() {
+            crate::i18n::t("İndirmeyi onayla")
+        } else {
+            crate::i18n::t("Toplu indirme")
+        };
+        let mut cancel = false;
+        let mut close = modal::show(ctx, "batch-download", pal, 466., heading, |ui, _| {
+            ui.label(
+                egui::RichText::new(&title)
+                    .font(ui_theme::font_medium(16.))
+                    .color(pal.on_surface),
+            );
+            ui.add_space(4.);
+            if let Some(limit) = confirm_choice {
+                let take = remaining.min(limit.unwrap_or(usize::MAX));
+                modal::description(ui, pal, &crate::trf!(
+                    "{take} bölüm sıraya eklenecek. Aynı anda en fazla {active_limit} bölüm indirilir.",
+                    "Queue {take} chapters and download up to {active_limit} at a time."));
+                if let Some(first) = &next_chapter {
+                    ui.add_space(6.);
+                    modal::description(
+                        ui,
+                        pal,
+                        &crate::trf!("İlk bölüm: {first}", "Starting with {first}"),
+                    );
                 }
-            });
-        let card_w = 360.0_f32.min(ctx.screen_rect().width() - 32.0);
-        egui::Area::new(egui::Id::new("batch_dialog_card"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(pal.surface_high)
-                    .rounding(egui::Rounding::same(24.0))
-                    .stroke(egui::Stroke::new(1.0, pal.outline_variant))
-                    .shadow(egui::epaint::Shadow {
-                        offset: egui::vec2(0.0, 8.0),
-                        blur: 28.0,
-                        spread: 0.0,
-                        color: egui::Color32::from_black_alpha(140),
-                    })
-                    .inner_margin(egui::Margin::same(22.0))
-                    .show(ui, |ui| {
-                        ui.set_width(card_w - 44.0);
-                        ui.label(
-                            egui::RichText::new(if confirm_choice.is_some() {
-                                crate::i18n::t("İndirmeyi onayla")
-                            } else {
-                                crate::i18n::t("Toplu indirme")
-                            })
-                            .font(ui_theme::font_bold(20.0))
-                            .color(pal.on_surface),
-                        );
-                        ui.add_space(4.0);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(&title)
-                                    .font(ui_theme::font_medium(13.5))
-                                    .color(pal.primary),
-                            )
-                            .truncate(),
-                        );
-                        ui.add_space(6.0);
-                        if let Some(selected_limit) = confirm_choice {
-                            let take = plan.len().min(selected_limit.unwrap_or(usize::MAX));
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(crate::trf!("Seçim: {take} bölüm. Bu {take} bölüm kuyruğa alınacak; aynı anda en fazla {active_limit} bölüm indirilecek (Ayarlar > Aynı anda indirilecek bölüm sayısı).", "Selection: {take} chapters. These {take} chapters will be queued; at most {active_limit} chapters will download at once (Settings > Simultaneous chapter downloads)."))
-                                    .font(ui_theme::font_regular(13.0))
-                                    .color(pal.on_surface_variant),
-                                )
-                                .wrap(),
-                            );
-                            if let Some(next_chapter) = &next_chapter {
-                                ui.add_space(6.0);
-                                let start_hint = if starts_after_read {
-                                    crate::trf!("Okuduğunuz bölümler atlanır; sıradaki ilk bölüm: {next_chapter}", "Read chapters are skipped; first upcoming chapter: {next_chapter}")
-                                } else {
-                                    crate::trf!("İlk bölümden başlanır: {next_chapter}", "Starting from the first chapter: {next_chapter}")
-                                };
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(start_hint)
-                                            .font(ui_theme::font_medium(12.5))
-                                            .color(pal.primary),
-                                    )
-                                    .wrap(),
-                                );
-                            }
-                            ui.add_space(14.0);
-                            ui.horizontal(|ui| {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui_theme::m3_button(
-                                            ui,
-                                            pal,
-                                            ButtonKind::Filled,
-                                            crate::i18n::t("İndirmeyi başlat"),
-                                            Some(Icon::Download),
-                                            take > 0,
-                                        )
-                                        .clicked()
-                                        {
-                                            start_now = Some(selected_limit);
-                                        }
-                                        ui.add_space(6.0);
-                                        if ui_theme::m3_button(
-                                            ui,
-                                            pal,
-                                            ButtonKind::Tonal,
-                                            crate::i18n::t("Vazgeç"),
-                                            None,
-                                            true,
-                                        )
-                                        .clicked()
-                                        {
-                                            close = true;
-                                        }
-                                        ui.add_space(6.0);
-                                        if ui_theme::m3_button(
-                                            ui,
-                                            pal,
-                                            ButtonKind::Text,
-                                            crate::i18n::t("Geri"),
-                                            None,
-                                            true,
-                                        )
-                                        .clicked()
-                                        {
-                                            back_to_choices = true;
-                                        }
-                                    },
-                                );
-                            });
-                        } else {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(if remaining > 0 {
-                                        crate::trf!("İndirilebilecek {remaining} bölüm var. Kaç bölüm indirilsin?", "{remaining} chapters can be downloaded. How many should be downloaded?")
-                                    } else {
-                                        crate::i18n::t("İndirilebilecek yeni bölüm yok.").to_string()
-                                    })
-                                    .font(ui_theme::font_regular(13.0))
-                                    .color(pal.on_surface_variant),
-                                )
-                                .wrap(),
-                            );
-                            if let Some(next_chapter) = &next_chapter {
-                                ui.add_space(6.0);
-                                let start_hint = if starts_after_read {
-                                    crate::trf!("Okuduğunuz bölümler atlanır; sıradaki ilk bölüm: {next_chapter}", "Read chapters are skipped; first upcoming chapter: {next_chapter}")
-                                } else {
-                                    crate::trf!("İlk bölümden başlanır: {next_chapter}", "Starting from the first chapter: {next_chapter}")
-                                };
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(start_hint)
-                                            .font(ui_theme::font_medium(12.5))
-                                            .color(pal.primary),
-                                    )
-                                    .wrap(),
-                                );
-                            }
-                            ui.add_space(6.0);
-                            ui.label(
-                                egui::RichText::new(crate::trf!("Aynı anda en fazla {active_limit} bölüm indirilir (Ayarlar'dan değiştirilir).", "At most {active_limit} chapters download at once (change in Settings)."))
-                                .font(ui_theme::font_regular(12.0))
-                                .color(pal.on_surface_variant),
-                            );
-                            ui.add_space(12.0);
-                            for (label, limit) in [
-                                (crate::i18n::t("İlk 5 bölüm"), Some(5usize)),
-                                (crate::i18n::t("İlk 10 bölüm"), Some(10usize)),
-                                (crate::i18n::t("Tüm bölümler"), None),
-                            ] {
-                                let enabled = remaining > 0;
-                                let text = match limit {
-                                    Some(n) => {
-                                        if remaining > 0 {
-                                            format!("{label} ({})", n.min(remaining))
-                                        } else {
-                                            label.to_string()
-                                        }
-                                    }
-                                    None => {
-                                        if remaining > 0 {
-                                            format!("{label} ({remaining})")
-                                        } else {
-                                            label.to_string()
-                                        }
-                                    }
-                                };
-                                if dialog_option_button(ui, pal, &text, Some(Icon::Download), enabled) {
-                                    choose = Some(limit);
-                                }
-                                ui.add_space(6.0);
-                            }
-                            ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui_theme::m3_button(
-                                            ui,
-                                            pal,
-                                            ButtonKind::Tonal,
-                                            crate::i18n::t("İptal"),
-                                            None,
-                                            true,
-                                        )
-                                        .clicked()
-                                        {
-                                            close = true;
-                                        }
-                                    },
-                                );
-                            });
-                        }
-                    });
-            });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            close = true;
-        }
+                ui.add_space(16.);
+                modal::footer(ui, |ui| {
+                    if ui_theme::m3_button(
+                        ui,
+                        pal,
+                        ButtonKind::Filled,
+                        crate::i18n::t("İndirmeyi başlat"),
+                        Some(Icon::Download),
+                        take > 0,
+                    )
+                    .clicked()
+                    {
+                        start_now = Some(limit);
+                    }
+                    back_to_choices = ui_theme::m3_button(
+                        ui,
+                        pal,
+                        ButtonKind::Text,
+                        crate::i18n::t("Geri"),
+                        None,
+                        true,
+                    )
+                    .clicked();
+                });
+            } else if remaining > 0 {
+                if let Some(first) = &next_chapter {
+                    let hint = if starts_after_read {
+                        crate::trf!("Okuma konumundan devam: {first}", "Continue from {first}")
+                    } else {
+                        crate::trf!("İlk bölüm: {first}", "Starting with {first}")
+                    };
+                    modal::description(ui, pal, &hint);
+                }
+                ui.add_space(10.);
+                for n in [5, 10] {
+                    if remaining > n
+                        && dialog_option_button(
+                            ui,
+                            pal,
+                            &crate::trf!("Sıradaki {n} bölüm", "Next {n} chapters"),
+                            Some(Icon::Download),
+                            true,
+                        )
+                    {
+                        choose = Some(Some(n));
+                    }
+                }
+                if dialog_option_button(
+                    ui,
+                    pal,
+                    &crate::trf!("Tüm bölümler ({remaining})", "All available ({remaining})"),
+                    Some(Icon::Download),
+                    true,
+                ) {
+                    choose = Some(None);
+                }
+            } else {
+                modal::description(ui, pal, crate::i18n::t("İndirilebilecek yeni bölüm yok."));
+                ui.add_space(14.);
+                modal::footer(ui, |ui| {
+                    cancel = ui_theme::m3_button(
+                        ui,
+                        pal,
+                        ButtonKind::Tonal,
+                        desktop::tr("Kapat", "Close"),
+                        None,
+                        true,
+                    )
+                    .clicked();
+                });
+            }
+        });
+        close |= cancel;
         if let Some(limit) = choose {
             // Explicit confirmation so a batch choice never starts downloading many chapters
             // from a single accidental click.
@@ -5430,6 +5016,7 @@ impl ReaderApp {
             close = true;
         }
         if close {
+            modal::dismiss(ctx);
             self.batch_dialog = None;
             self.batch_confirm = None;
         }
@@ -5440,94 +5027,18 @@ impl ReaderApp {
         let Some((path, title)) = self.translation_delete_confirm.clone() else {
             return;
         };
-        let mut close = false;
-        let mut confirmed = false;
-        egui::Area::new(egui::Id::new("translation_delete_backdrop"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(ctx.screen_rect().min)
-            .show(ctx, |ui| {
-                let (rect, response) =
-                    ui.allocate_exact_size(ctx.screen_rect().size(), egui::Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(150));
-                if response.clicked() {
-                    close = true;
-                }
-            });
-        let card_w = 390.0_f32.min(ctx.screen_rect().width() - 32.0);
-        egui::Area::new(egui::Id::new("translation_delete_card"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(pal.surface_high)
-                    .rounding(egui::Rounding::same(24.0))
-                    .stroke(egui::Stroke::new(1.0, pal.outline_variant))
-                    .shadow(egui::epaint::Shadow {
-                        offset: egui::vec2(0.0, 8.0),
-                        blur: 28.0,
-                        spread: 0.0,
-                        color: egui::Color32::from_black_alpha(140),
-                    })
-                    .inner_margin(egui::Margin::same(22.0))
-                    .show(ui, |ui| {
-                        ui.set_width(card_w - 44.0);
-                        ui.label(
-                            egui::RichText::new(crate::trf!("Çeviriyi sil", "Delete translation"))
-                                .font(ui_theme::font_bold(19.0))
-                                .color(pal.on_surface),
-                        );
-                        ui.add_space(8.0);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(crate::trf!(
-                                    "\"{}\" için kaydedilmiş tüm çeviriler silinsin mi? Bu işlem geri alınamaz.",
-                                    "Delete all saved translations for \"{}\"? This cannot be undone.",
-                                    title
-                                ))
-                                .font(ui_theme::font_regular(13.5))
-                                .color(pal.on_surface_variant),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(18.0);
-                        ui.horizontal(|ui| {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui_theme::m3_button(
-                                        ui,
-                                        pal,
-                                        ButtonKind::Error,
-                                        &crate::trf!("Sil", "Delete"),
-                                        Some(Icon::Trash),
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        confirmed = true;
-                                    }
-                                    ui.add_space(6.0);
-                                    if ui_theme::m3_button(
-                                        ui,
-                                        pal,
-                                        ButtonKind::Tonal,
-                                        &crate::trf!("Vazgeç", "Cancel"),
-                                        None,
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        close = true;
-                                    }
-                                },
-                            );
-                        });
-                    });
-            });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            close = true;
-        }
+        let (confirmed, close) = modal::confirm(
+            ctx,
+            pal,
+            "delete-translation",
+            desktop::tr("Çeviriyi sil", "Delete translation"),
+            Some(&title),
+            desktop::tr(
+                "Bu bölümün kayıtlı çevirileri kalıcı olarak silinir.",
+                "This permanently deletes all saved translations for this chapter.",
+            ),
+            crate::i18n::t("Sil"),
+        );
         if confirmed {
             self.translation_delete_confirm = None;
             self.delete_chapter_translations(ctx, &path);
@@ -5551,200 +5062,142 @@ impl ReaderApp {
         if self.page_picker_page >= total {
             self.page_picker_page = current;
         }
-        let mut close = false;
-        let mut jump: Option<usize> = None;
-        egui::Area::new(egui::Id::new("page_picker_backdrop"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(ctx.screen_rect().min)
-            .show(ctx, |ui| {
-                let (rect, response) =
-                    ui.allocate_exact_size(ctx.screen_rect().size(), egui::Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(150));
-                if response.clicked() {
-                    close = true;
-                }
-            });
-        let card_w = 380.0_f32.min(ctx.screen_rect().width() - 32.0);
-        egui::Area::new(egui::Id::new("page_picker_card"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(pal.surface_high)
-                    .rounding(egui::Rounding::same(24.0))
-                    .stroke(egui::Stroke::new(1.0, pal.outline_variant))
-                    .shadow(egui::epaint::Shadow {
-                        offset: egui::vec2(0.0, 8.0),
-                        blur: 28.0,
-                        spread: 0.0,
-                        color: egui::Color32::from_black_alpha(140),
-                    })
-                    .inner_margin(egui::Margin::same(22.0))
-                    .show(ui, |ui| {
-                        ui.set_width(card_w - 44.0);
-                        ui.label(
-                            egui::RichText::new(crate::trf!("Sayfaya git", "Go to page"))
-                                .font(ui_theme::font_bold(19.0))
-                                .color(pal.on_surface),
-                        );
-                        ui.add_space(4.0);
+        let mut jump = None;
+        let mut cancel = false;
+        let dismiss = modal::show(
+            ctx,
+            "page-picker",
+            pal,
+            432.,
+            desktop::tr("Sayfaya git", "Go to page"),
+            |ui, first| {
+                let mut submitted = false;
+                ui.horizontal_wrapped(|ui| {
+                    let width = (ui.available_width() - 172.).max(90.);
+                    ui.allocate_ui(egui::vec2(width, 40.), |ui| {
+                        ui.set_width(width);
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(&chapter_name)
-                                    .font(ui_theme::font_medium(13.5))
-                                    .color(pal.primary),
+                                    .font(ui_theme::font_medium(15.))
+                                    .color(pal.on_surface),
                             )
                             .truncate(),
-                        );
-                        ui.add_space(6.0);
-                        ui.label(
-                            egui::RichText::new(crate::trf!(
-                                "Sayfa {} / {}",
-                                "Page {} / {}",
-                                current + 1,
-                                total
-                            ))
-                            .font(ui_theme::font_regular(12.5))
+                        )
+                        .on_hover_text(&chapter_name);
+                    });
+                    let mut edit = egui::TextEdit::singleline(&mut self.page_picker_input)
+                        .font(ui_theme::font_medium(16.))
+                        .desired_width(60.)
+                        .margin(egui::Margin::symmetric(10., 8.))
+                        .show(ui);
+                    submitted = edit.response.lost_focus()
+                        && ctx.input(|i| settings::pressed_once(i, egui::Key::Enter));
+                    if first || submitted {
+                        use egui::text::{CCursor, CCursorRange};
+                        edit.response.request_focus();
+                        edit.state.cursor.set_char_range(Some(CCursorRange::two(
+                            CCursor::new(0),
+                            CCursor::new(self.page_picker_input.chars().count()),
+                        )));
+                        edit.state.store(ctx, edit.response.id);
+                    }
+                    ui.label(
+                        egui::RichText::new(format!("/ {total}"))
+                            .font(ui_theme::font_regular(15.))
                             .color(pal.on_surface_variant),
-                        );
-                        ui.add_space(10.0);
-                        let mut target = self.page_picker_page.min(total - 1);
-                        let previous = target;
-                        ui.scope(|ui| {
-                            ui.visuals_mut().widgets.inactive.bg_fill =
-                                Palette::alpha(pal.on_surface_variant, 85);
-                            ui.visuals_mut().widgets.hovered.bg_fill =
-                                Palette::alpha(pal.on_surface_variant, 120);
-                            ui.visuals_mut().widgets.active.bg_fill = pal.primary;
-                            ui.spacing_mut().slider_width = (card_w - 44.0 - 16.0).max(120.0);
-                            ui.add(
-                                egui::Slider::new(&mut target, 0..=total - 1)
-                                    .show_value(false)
-                                    .trailing_fill(true),
-                            );
-                        });
-                        if target != previous {
-                            self.page_picker_page = target;
-                            self.page_picker_input = (target + 1).to_string();
+                    );
+                });
+                let parsed = self
+                    .page_picker_input
+                    .trim()
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=total).contains(n));
+                let mut target = parsed.unwrap_or(self.page_picker_page + 1);
+                ui.add_space(10.);
+                ui.spacing_mut().slider_width = ui.available_width();
+                ui.visuals_mut().widgets.active.bg_fill = pal.primary;
+                ui.visuals_mut().widgets.inactive.bg_fill = pal.outline_variant;
+                ui.visuals_mut().widgets.inactive.fg_stroke.color = pal.primary;
+                ui.visuals_mut().selection.bg_fill = pal.primary;
+                if ui
+                    .add(
+                        egui::Slider::new(&mut target, 1..=total)
+                            .show_value(false)
+                            .trailing_fill(true),
+                    )
+                    .changed()
+                {
+                    self.page_picker_input = target.to_string();
+                }
+                if total > 1 {
+                    ui.horizontal(|ui| {
+                        if ui_theme::m3_button(
+                            ui,
+                            pal,
+                            ButtonKind::Text,
+                            desktop::tr("İlk sayfa", "First page"),
+                            None,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            self.page_picker_input = "1".into();
                         }
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui_theme::m3_button(
                                 ui,
                                 pal,
-                                ButtonKind::Tonal,
-                                &crate::trf!("İlk", "First"),
+                                ButtonKind::Text,
+                                desktop::tr("Son sayfa", "Last page"),
                                 None,
-                                total > 1,
+                                true,
                             )
                             .clicked()
                             {
-                                jump = Some(0);
+                                self.page_picker_input = total.to_string();
                             }
-                            if ui_theme::m3_button(
-                                ui,
-                                pal,
-                                ButtonKind::Tonal,
-                                &crate::trf!("Son", "Last"),
-                                None,
-                                total > 1,
-                            )
-                            .clicked()
-                            {
-                                jump = Some(total - 1);
-                            }
-                            ui.add_space(4.0);
-                            egui::Frame::none()
-                                .fill(pal.surface_container)
-                                .rounding(egui::Rounding::same(9.0))
-                                .stroke(egui::Stroke::new(1.0, pal.outline_variant))
-                                .inner_margin(egui::Margin::symmetric(9.0, 5.0))
-                                .show(ui, |ui| {
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut self.page_picker_input)
-                                            .frame(false)
-                                            .desired_width(46.0)
-                                            .hint_text(format!("1-{total}")),
-                                    );
-                                });
-                            ui.label(
-                                egui::RichText::new(format!("/ {total}"))
-                                    .font(ui_theme::font_regular(12.5))
-                                    .color(pal.on_surface_variant),
-                            );
-                        });
-                        let parsed = self
-                            .page_picker_input
-                            .trim()
-                            .parse::<usize>()
-                            .ok()
-                            .filter(|&page| (1..=total).contains(&page));
-                        if parsed.is_none() {
-                            ui.add_space(4.0);
-                            ui.label(
-                                egui::RichText::new(crate::trf!(
-                                    "1 ile {} arasında bir sayfa girin.",
-                                    "Enter a page between 1 and {}.",
-                                    total
-                                ))
-                                .font(ui_theme::font_regular(11.5))
-                                .color(pal.error),
-                            );
-                        }
-                        ui.add_space(14.0);
-                        ui.horizontal(|ui| {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui_theme::m3_button(
-                                        ui,
-                                        pal,
-                                        ButtonKind::Filled,
-                                        &crate::trf!("Git", "Go"),
-                                        Some(Icon::ArrowRight),
-                                        parsed.is_some(),
-                                    )
-                                    .clicked()
-                                    {
-                                        jump = parsed.map(|page| page - 1);
-                                    }
-                                    ui.add_space(6.0);
-                                    if ui_theme::m3_button(
-                                        ui,
-                                        pal,
-                                        ButtonKind::Tonal,
-                                        &crate::trf!("Vazgeç", "Cancel"),
-                                        None,
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        close = true;
-                                    }
-                                },
-                            );
                         });
                     });
-            });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            close = true;
-        }
-        if jump.is_none()
-            && !close
-            && ctx.input(|i| i.key_pressed(egui::Key::Enter))
-        {
-            if let Ok(page) = self.page_picker_input.trim().parse::<usize>() {
-                if (1..=total).contains(&page) {
-                    jump = Some(page - 1);
                 }
+                let valid = self
+                    .page_picker_input
+                    .trim()
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=total).contains(n));
+                if let Some(n) = valid {
+                    self.page_picker_page = n - 1;
+                }
+                if valid.is_none() {
+                    ui.colored_label(
+                        pal.error,
+                        crate::trf!(
+                            "1 ile {total} arasında bir sayfa girin.",
+                            "Enter a page between 1 and {total}."
+                        ),
+                    );
+                }
+                let (go, back) = modal::actions(
+                    ui,
+                    pal,
+                    desktop::tr("Sayfaya git", "Go to page"),
+                    ButtonKind::Filled,
+                    valid.is_some(),
+                );
+                if go || submitted {
+                    jump = valid.map(|n| n - 1);
+                }
+                cancel = back;
+            },
+        );
+        if dismiss || cancel || jump.is_some() {
+            modal::dismiss(ctx);
+            self.page_picker_open = false;
+            if let Some(page) = jump.filter(|_| !dismiss && !cancel) {
+                self.jump_to_page(ctx, page);
             }
-        }
-        if let Some(page) = jump {
-            self.page_picker_open = false;
-            self.jump_to_page(ctx, page);
-        } else if close {
-            self.page_picker_open = false;
         }
     }
 
@@ -5752,17 +5205,24 @@ impl ReaderApp {
         let Some(confirm) = self.download_confirm.clone() else {
             return;
         };
-        let (title, message, confirm_label) = match &confirm {
+        let (title, item, message, confirm_label) = match &confirm {
             DeleteConfirm::One(manga, chapter) => (
-                crate::i18n::t("İndirilen bölümü sil").to_string(),
-                crate::trf!("\"{manga}\" — {chapter} cihazdan silinsin mi?", "Delete \"{manga}\" — {chapter} from this device?"),
+                crate::i18n::t("İndirilen bölümü sil"),
+                Some(format!("{manga} · {chapter}")),
+                desktop::tr(
+                    "Bu bölümün CBZ dosyası cihazdan silinir.",
+                    "This removes the chapter’s CBZ file from this device.",
+                )
+                .to_owned(),
                 crate::i18n::t("Sil"),
             ),
             DeleteConfirm::All => {
-                let count = self.downloaded.len() + self.download_errors.len();
+                let count = self.downloaded.len();
+                let errors = self.download_errors.len();
                 (
-                    crate::i18n::t("Tüm indirilenleri sil").to_string(),
-                    crate::trf!("{count} kayıt silinsin mi? İndirilen CBZ dosyaları diskten kaldırılacak.", "Delete {count} entries? Downloaded CBZ files will be removed from disk."),
+                    crate::i18n::t("Tüm indirilenleri sil"),
+                    None,
+                    crate::trf!("Silinecek CBZ dosyaları: {count}. Temizlenecek başarısız indirmeler: {errors}.", "CBZ files to delete from this device: {count}\nFailed downloads to clear: {errors}"),
                     crate::i18n::t("Tümünü sil"),
                 )
             }
@@ -5770,99 +5230,28 @@ impl ReaderApp {
                 let count = self
                     .downloaded
                     .keys()
-                    .filter(|(entry_manga, _)| entry_manga == manga)
+                    .filter(|(name, _)| name == manga)
                     .count();
                 (
-                    crate::i18n::t("İndirilen bölümleri sil").to_string(),
-                    crate::trf!("\"{manga}\" için indirilen {count} bölüm cihazdan silinsin mi? CBZ dosyaları diskten kaldırılacak.", "Delete {count} downloaded chapters for \"{manga}\" from this device? CBZ files will be removed from disk."),
+                    crate::i18n::t("İndirilen bölümleri sil"),
+                    Some(manga.clone()),
+                    crate::trf!(
+                        "Cihazdan silinecek CBZ dosyaları: {count}",
+                        "Chapter files to delete from this device: {count}"
+                    ),
                     crate::i18n::t("Tümünü sil"),
                 )
             }
         };
-        let mut close = false;
-        let mut confirmed = false;
-        egui::Area::new(egui::Id::new("dl_confirm_backdrop"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(ctx.screen_rect().min)
-            .show(ctx, |ui| {
-                let (rect, response) =
-                    ui.allocate_exact_size(ctx.screen_rect().size(), egui::Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(150));
-                if response.clicked() {
-                    close = true;
-                }
-            });
-        let card_w = 380.0_f32.min(ctx.screen_rect().width() - 32.0);
-        egui::Area::new(egui::Id::new("dl_confirm_card"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(pal.surface_high)
-                    .rounding(egui::Rounding::same(24.0))
-                    .stroke(egui::Stroke::new(1.0, pal.outline_variant))
-                    .shadow(egui::epaint::Shadow {
-                        offset: egui::vec2(0.0, 8.0),
-                        blur: 28.0,
-                        spread: 0.0,
-                        color: egui::Color32::from_black_alpha(140),
-                    })
-                    .inner_margin(egui::Margin::same(22.0))
-                    .show(ui, |ui| {
-                        ui.set_width(card_w - 44.0);
-                        ui.label(
-                            egui::RichText::new(&title)
-                                .font(ui_theme::font_bold(19.0))
-                                .color(pal.on_surface),
-                        );
-                        ui.add_space(8.0);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(&message)
-                                    .font(ui_theme::font_regular(13.5))
-                                    .color(pal.on_surface_variant),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(18.0);
-                        ui.horizontal(|ui| {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui_theme::m3_button(
-                                        ui,
-                                        pal,
-                                        ButtonKind::Error,
-                                        confirm_label,
-                                        Some(Icon::Trash),
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        confirmed = true;
-                                    }
-                                    ui.add_space(6.0);
-                                    if ui_theme::m3_button(
-                                        ui,
-                                        pal,
-                                        ButtonKind::Tonal,
-                                        crate::i18n::t("Vazgeç"),
-                                        None,
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        close = true;
-                                    }
-                                },
-                            );
-                        });
-                    });
-            });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            close = true;
-        }
+        let (confirmed, mut close) = modal::confirm(
+            ctx,
+            pal,
+            "delete-download",
+            title,
+            item.as_deref(),
+            &message,
+            confirm_label,
+        );
         if confirmed {
             match &confirm {
                 DeleteConfirm::One(manga, chapter) => {
@@ -6000,20 +5389,22 @@ impl ReaderApp {
         self.page_loading = false;
         let page = self
             .progress
-            .last_for(manga_name)
-            .and_then(|(chapter, page)| {
-                if chapter == chapter_name {
-                    Some(page)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(0);
+            .get(manga_name, chapter_name)
+            .map_or(0, |entry| entry.page);
         self.open_chapter(ctx, target_chapter, page);
     }
 
+    /// Continues a history entry from its downloaded archive when the source cannot provide it.
+    fn open_archive_instead(&mut self, ctx: &egui::Context, manga_idx: usize, chapter_name: &str) {
+        let key = (self.mangas[manga_idx].name.clone(), chapter_name.to_string());
+        if self.downloaded.contains_key(&key) {
+            self.open_downloaded_chapter(ctx, &key.0, &key.1);
+        }
+    }
+
     /// Fetches the chapter list of an online manga (e.g. opened from the library) once; shows a
-    /// clear error when its source is no longer installed or has no URL.
+    /// clear error when its source is no longer installed or has no URL. The list stays unloaded
+    /// after a failure, so opening the manga again or `retry_chapters` asks once more.
     fn ensure_online_chapters(&mut self, ctx: &egui::Context, manga_idx: usize) {
         let Some(manga) = self.mangas.get(manga_idx) else {
             return;
@@ -6029,10 +5420,6 @@ impl ReaderApp {
         let title = manga.name.clone();
         let source_label = manga.source_label.clone();
         if online_url.is_empty() {
-            if let Some(manga) = self.mangas.get_mut(manga_idx) {
-                manga.chapters = Some(Vec::new());
-                manga.chapter_count = 0;
-            }
             self.page_error = Some(crate::i18n::t("Bu manga için kaynak adresi yok.").to_string());
             return;
         }
@@ -6042,14 +5429,16 @@ impl ReaderApp {
             .find(|source| source.id == source_id)
             .cloned()
         else {
-            if let Some(manga) = self.mangas.get_mut(manga_idx) {
-                manga.chapters = Some(Vec::new());
-                manga.chapter_count = 0;
-            }
             self.page_error = Some(crate::trf!("'{source_label}' kaynağı yüklü değil; bölümler alınamıyor.", "Source '{source_label}' is not installed; chapters cannot be loaded."));
             return;
         };
         self.fetch_online_chapters(ctx, manga_idx, source, online_url, title);
+    }
+
+    fn retry_chapters(&mut self, ctx: &egui::Context, manga_idx: usize) {
+        self.page_error = None;
+        self.mangas[manga_idx].chapters = None;
+        self.ensure_online_chapters(ctx, manga_idx);
     }
 
     fn fetch_online_chapters(
@@ -6060,13 +5449,16 @@ impl ReaderApp {
         url: String,
         title: String,
     ) {
+        let Some(id) = self.mangas.get(manga_idx).map(MangaUi::id) else {
+            return;
+        };
         self.online_loading_chapters = Some(manga_idx);
         let tx = self.ext_tx.clone();
         let ctx2 = ctx.clone();
         thread::spawn(move || {
             let chapters = online_chapters(&source, &url, &title);
             let _ = tx.send(ExtMsg::ChaptersDone {
-                manga_idx,
+                title: id,
                 result: chapters,
             });
             ctx2.request_repaint();
@@ -6090,11 +5482,14 @@ impl ReaderApp {
         let manga_idx = if let Some(idx) = existing {
             let manga = &mut self.mangas[idx];
             manga.name = result.title.clone();
-            manga.chapter_count = 0;
             manga.chapters = None;
-            manga.author = result.author.clone();
-            manga.thumbnail = result.thumbnail.clone();
-            manga.description = source.description.clone();
+            titles::fill_details(
+                result,
+                &source,
+                &mut manga.author,
+                &mut manga.thumbnail,
+                &mut manga.description,
+            );
             manga.source_label = source.name.clone();
             idx
         } else {
@@ -6115,9 +5510,13 @@ impl ReaderApp {
         };
         if let Some(entry) = self.online_library.get_mut(&result.title) {
             if entry.source_id == source.id && entry.online_url == result.url {
-                entry.author = result.author.clone();
-                entry.thumbnail = result.thumbnail.clone();
-                entry.description = source.description.clone();
+                titles::fill_details(
+                    result,
+                    &source,
+                    &mut entry.author,
+                    &mut entry.thumbnail,
+                    &mut entry.description,
+                );
                 entry.source_label = source.name.clone();
                 save_online_library(&self.online_library);
             }
@@ -6287,132 +5686,101 @@ impl ReaderApp {
             HistoryDelete::All => crate::i18n::t("Tüm geçmişi sil"),
             _ => tr("Okuma kaydını sil", "Remove reading activity"),
         };
-        let mut close = false;
-        let mut confirmed = false;
-        egui::Area::new(egui::Id::new("hist_confirm_backdrop"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(ctx.screen_rect().min)
-            .show(ctx, |ui| {
-                let (rect, response) =
-                    ui.allocate_exact_size(ctx.screen_rect().size(), egui::Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(150));
-                if response.clicked() {
-                    close = true;
+        let mut decision = (false, false);
+        let mut close = modal::show(ctx, "history-remove", pal, 490., title, |ui, _| {
+            let confirm_label = match &confirm {
+                HistoryDelete::All => {
+                    let count = self.progress.entries.len();
+                    modal::description(ui, pal, &crate::trf!("{count} okuma kaydı silinecek. Kitaplık ve indirilenler kalır.", "Delete all {count} reading records and saved history details? Library entries and downloads stay."));
+                    crate::i18n::t("Tümünü sil")
                 }
-            });
-        let card_w = 492.0_f32.min(ctx.screen_rect().width() - 32.0);
-        egui::Area::new(egui::Id::new("hist_confirm_card"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(pal.surface_high)
-                    .rounding(egui::Rounding::same(24.0))
-                    .stroke(egui::Stroke::new(1.0, pal.outline_variant))
-                    .shadow(egui::epaint::Shadow {
-                        offset: egui::vec2(0.0, 8.0),
-                        blur: 28.0,
-                        spread: 0.0,
-                        color: egui::Color32::from_black_alpha(140),
-                    })
-                    .inner_margin(egui::Margin::same(22.0))
-                    .show(ui, |ui| {
-                        ui.set_width(card_w - 44.0);
-                        ui.label(
-                            egui::RichText::new(title)
-                                .font(ui_theme::font_bold(19.0))
-                                .color(pal.on_surface),
+                HistoryDelete::One(name, chapter) | HistoryDelete::Series(name, chapter, _) => {
+                    modal::subject(ui, pal, name);
+                    let mut scope = match confirm {
+                        HistoryDelete::One(..) => 0,
+                        HistoryDelete::Series(_, _, false) => 1,
+                        _ => 2,
+                    };
+                    let count = self
+                        .progress
+                        .entries
+                        .keys()
+                        .filter(|(m, _)| m == name)
+                        .count();
+                    let labels = [
+                        crate::trf!("Yalnız bu bölüm · {chapter}", "{chapter} only"),
+                        crate::trf!(
+                            "Bu serinin geçmişi ({count})",
+                            "All chapters in history ({count})"
+                        ),
+                        tr("Bu seriyi unut", "Forget this series").to_owned(),
+                    ];
+                    for (index, label) in labels.iter().enumerate() {
+                        if modal::choice(ui, pal, label, scope == index) {
+                            scope = index;
+                        }
+                    }
+                    choice = if scope == 0 {
+                        HistoryDelete::One(name.clone(), chapter.clone())
+                    } else {
+                        HistoryDelete::Series(name.clone(), chapter.clone(), scope == 2)
+                    };
+                    ui.add_space(8.);
+                    if scope == 2 {
+                        let n = self.downloaded.keys().filter(|(m, _)| m == name).count();
+                        modal::paragraph(ui, pal.error, &crate::trf!("Geçmiş, çevrimiçi kitaplık kaydı, kapak, geçici veriler ve bu klasördeki indirilen bölümler ({n}) silinir.", "Deletes history, the online library entry, cached cover, partial downloads and all downloads with this title in the current folder ({n})."));
+                        modal::description(
+                            ui,
+                            pal,
+                            tr(
+                                "Yerel kitaplar ve diğer klasörler korunur.",
+                                "Original local books and other folders stay untouched.",
+                            ),
                         );
-                        ui.add_space(8.0);
-                        let confirm_label = match &confirm {
-                            HistoryDelete::All => {
-                                let count = self.progress.entries.len();
-                                ui.label(crate::trf!("{count} okuma kaydı silinecek. Kitaplık ve indirilenler kalır.", "Delete all {count} reading records and saved history details? Library entries and downloads stay."));
-                                crate::i18n::t("Tümünü sil")
-                            }
-                            HistoryDelete::One(name,chapter) | HistoryDelete::Series(name,chapter,_) => {
-                                ui.label(egui::RichText::new(name).font(ui_theme::font_medium(15.)).color(pal.primary));
-                                ui.add_space(6.);
-                                let mut scope = match confirm { HistoryDelete::One(..) => 0, HistoryDelete::Series(_,_,false) => 1, _=>2 };
-                                let count = self.progress.entries.keys().filter(|(m,_)| m==name).count();
-                                ui.spacing_mut().item_spacing.y = 8.;
-                                ui.spacing_mut().interact_size.y = 23.;
-                                let widgets = &mut ui.visuals_mut().widgets;
-                                for state in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {
-                                    state.bg_stroke = egui::Stroke::new(1.4, pal.on_surface_variant);
-                                    state.fg_stroke.color = pal.primary;
-                                }
-                                ui.radio_value(&mut scope,0,crate::trf!("Yalnız bu bölüm · {chapter}", "This chapter only · {chapter}"));
-                                ui.radio_value(&mut scope,1,crate::trf!("Bu serinin geçmişi ({count})","All history for this series ({count})"));
-                                ui.radio_value(&mut scope,2,tr("Bu seriyi unut","Forget this series"));
-                                choice = if scope == 0 {HistoryDelete::One(name.clone(),chapter.clone())}
-                                    else { HistoryDelete::Series(name.clone(),chapter.clone(),scope==2) };
-                                ui.add_space(8.);
-                                if scope==2 {
-                                    let n=self.downloaded.keys().filter(|(m,_)| m==name).count();
-                                    ui.colored_label(pal.error, crate::trf!("Geçmiş, çevrimiçi kitaplık kaydı, kapak, geçici veriler ve bu klasördeki indirilen bölümler ({n}) silinir.", "Deletes history, the online library entry, cached cover, partial downloads and all downloaded chapters with this title in the current folder ({n})."));
-                                    ui.label(tr("Yerel kitaplar ve diğer klasörler korunur.","Original local books and other folders stay untouched."));
-                                    tr("Seriyi unut","Forget series")
-                                } else {
-                                    ui.label(tr("Okuma ilerlemesi silinir. Kitaplık ve indirilenler kalır.","Removes saved progress. Library entries and downloads stay."));
-                                    crate::i18n::t("Sil")
-                                }
-                            }
-                        };
-                        if let Some(error)=&self.history_error {ui.colored_label(pal.error,error);}
-                        ui.add_space(18.0);
-                        ui.horizontal(|ui| {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui_theme::m3_button(
-                                        ui,
-                                        pal,
-                                        ButtonKind::Error,
-                                        confirm_label,
-                                        Some(Icon::Trash),
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        confirmed = true;
-                                    }
-                                    ui.add_space(6.0);
-                                    if ui_theme::m3_button(
-                                        ui,
-                                        pal,
-                                        ButtonKind::Tonal,
-                                        crate::i18n::t("Vazgeç"),
-                                        None,
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        close = true;
-                                    }
-                                },
-                            );
-                        });
-                    });
-            });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            close = true;
-        }
-        if confirmed {
+                        tr("Seriyi unut", "Forget series")
+                    } else {
+                        modal::description(
+                            ui,
+                            pal,
+                            tr(
+                                "Okuma ilerlemesi silinir. Kitaplık ve indirilenler kalır.",
+                                "Removes reading history and progress. Your library and downloads stay on this device.",
+                            ),
+                        );
+                        crate::i18n::t("Sil")
+                    }
+                }
+            };
+            if let Some(error) = &self.history_error {
+                ui.colored_label(pal.error, error);
+            }
+            decision = modal::actions(ui, pal, confirm_label, ButtonKind::Error, true);
+        });
+        close |= decision.1;
+        if decision.0 && !close {
             self.history_error = self.erase_history(&choice).err();
             close = self.history_error.is_none();
         }
-        self.history_confirm = if close {None} else {Some(choice)};
+        if close {
+            modal::dismiss(ctx);
+        }
+        self.history_confirm = if close { None } else { Some(choice) };
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
         if ctx.memory(|m| m.focused()).is_some() {
             return;
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.reader_open = false;
+        if ctx.input(|i| settings::pressed_once(i, egui::Key::Escape)) {
+            if self.fullscreen.on {
+                self.set_fullscreen(ctx, false);
+            } else {
+                self.reader_open = false;
+            }
             return;
+        }
+        if ctx.input(|i| settings::pressed_once(i, egui::Key::F11)) && !self.settings.key_bindings.owns_key(egui::Key::F11) {
+            self.set_fullscreen(ctx, !self.fullscreen.on);
         }
         let (next_ch, prev_ch) = ctx.input(|i| {
             (
@@ -6448,9 +5816,11 @@ impl ReaderApp {
             if (zoom_factor - 1.0).abs() > 0.001 {
                 self.webtoon_zoom_factor(zoom_factor);
             }
+            self.webtoon_keys(ctx);
             return;
         }
         let bindings = self.settings.key_bindings.clone();
+        let last_page = self.page.saturating_add(1) >= self.chapter().map_or(0, |c| c.pages.len());
         let (
             right,
             left,
@@ -6464,12 +5834,13 @@ impl ReaderApp {
             scroll_up_pressed,
         ) = ctx.input(|i| {
             let free = |key: egui::Key| !bindings.owns_key(key);
+            let turn = |key| if last_page { settings::pressed_once(i, key) } else { i.key_pressed(key) };
             (
-                i.key_pressed(egui::Key::ArrowRight) && free(egui::Key::ArrowRight),
-                i.key_pressed(egui::Key::ArrowLeft) && free(egui::Key::ArrowLeft),
-                i.key_pressed(egui::Key::PageDown) && free(egui::Key::PageDown),
+                turn(egui::Key::ArrowRight) && free(egui::Key::ArrowRight),
+                turn(egui::Key::ArrowLeft) && free(egui::Key::ArrowLeft),
+                turn(egui::Key::PageDown) && free(egui::Key::PageDown),
                 i.key_pressed(egui::Key::PageUp) && free(egui::Key::PageUp),
-                i.key_pressed(egui::Key::Space) && free(egui::Key::Space),
+                turn(egui::Key::Space) && free(egui::Key::Space),
                 i.key_pressed(egui::Key::Home) && free(egui::Key::Home),
                 i.key_pressed(egui::Key::End) && free(egui::Key::End),
                 i.key_pressed(egui::Key::F) && free(egui::Key::F),
@@ -6888,7 +6259,7 @@ impl ReaderApp {
             self.open_local_picker(mode);
         }
         if refresh {
-            self.reload_library();
+            self.reload_library(ctx);
             self.refresh_apk_sources(ctx);
         }
         if cycle_sort {
@@ -7246,21 +6617,15 @@ impl ReaderApp {
         } else {
             None
         };
-        let last_progress = self.progress.last_for(&name);
         #[cfg(translation)]
         self.ensure_manga_chapter_translations(manga_idx);
         let manga = &self.mangas[manga_idx];
         let chapters = manga.chapters.as_deref().unwrap_or_default();
-        let continue_idx = last_progress
-            .as_ref()
-            .and_then(|(chapter, _)| chapters.iter().position(|c| &c.name == chapter))
-            .unwrap_or(0);
-        let continue_page = if last_progress.is_some() {
-            last_progress.as_ref().map(|(_, page)| *page).unwrap_or(0)
-        } else {
-            0
-        };
-        let has_progress = last_progress.is_some();
+        let progress: Vec<_> = chapters.iter()
+            .map(|chapter| self.progress.get(&name, &chapter.name))
+            .collect();
+        let start = desktop::details::reading_start(&progress);
+        let has_progress = matches!(start, desktop::details::Start::Resume(..) | desktop::details::Start::Next(_));
         let downloaded_for_manga = self
             .downloaded
             .keys()
@@ -7268,6 +6633,7 @@ impl ReaderApp {
             .count();
 
         let mut open_batch = false;
+        let mut retry = false;
         let mut add_library = false;
         let mut remove_library = false;
         let mut delete_all_downloads = false;
@@ -7292,6 +6658,7 @@ impl ReaderApp {
         let mut download_request: Option<usize> = None;
         let mut delete_chapter_request: Option<usize> = None;
         let mut translate_request: Option<usize> = None;
+        let mut mark = None;
         let mut translation_delete_request: Option<usize> = None;
         let can_read = chapters_loaded && !chapters.is_empty() && !chapters_loading;
         egui::ScrollArea::vertical()
@@ -7384,7 +6751,7 @@ impl ReaderApp {
                     )
                     .clicked()
                     {
-                        action = Some((continue_idx, continue_page));
+                        action = Some(start.target());
                     }
                     if has_progress && can_read {
                         ui.add_space(8.0);
@@ -7494,6 +6861,21 @@ impl ReaderApp {
                             .wrap(),
                         );
                     });
+                    if is_online {
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(20.0);
+                            retry = ui_theme::m3_button(
+                                ui,
+                                &pal,
+                                ButtonKind::Tonal,
+                                &crate::trf!("Yeniden dene", "Try again"),
+                                Some(Icon::Refresh),
+                                true,
+                            )
+                            .clicked();
+                        });
+                    }
                     ui.add_space(18.0);
                 } else if chapters.is_empty() {
                     ui.add_space(18.0);
@@ -7512,7 +6894,7 @@ impl ReaderApp {
                     ui.add_space(18.0);
                 } else {
                     for (idx, chapter) in chapters.iter().enumerate().rev() {
-                        let progress = self.progress.get(&name, &chapter.name);
+                        let progress = progress[idx];
                         let download = self.chapter_download_state(manga, chapter);
                         #[cfg(translation)]
                         let translation_info = self.chapter_translation_info_for(manga, chapter);
@@ -7529,6 +6911,7 @@ impl ReaderApp {
                             translation_info,
                         );
                         match row_action {
+                            Some(ChapterRowAction::Mark(read)) => mark = Some((idx, read)),
                             Some(ChapterRowAction::Download) => download_request = Some(idx),
                             Some(ChapterRowAction::Delete) => delete_chapter_request = Some(idx),
                             Some(ChapterRowAction::Translate) => translate_request = Some(idx),
@@ -7538,14 +6921,17 @@ impl ReaderApp {
                             None => {}
                         }
                         if open_clicked {
-                            open_request = Some((idx, progress.map_or(0, |p| p.page)));
+                            open_request = Some((idx, progress.filter(|p| !progress_is_completed(p)).map_or(0, |p| p.page)));
                         }
                     }
                 }
                 ui.add_space(26.0);
             });
+        if retry {
+            self.retry_chapters(ctx, manga_idx);
+        }
         self.finish_details(ctx, manga_idx, desktop::DetailActions {
-            open: action.or(open_request), download: download_request, delete: delete_chapter_request,
+            mark, open: action.or(open_request), download: download_request, delete: delete_chapter_request,
             add: add_library, remove: remove_library, delete_all: delete_all_downloads,
             translate: translate_request, delete_translation: translation_delete_request,
         });
@@ -7569,10 +6955,39 @@ impl ReaderApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Title("mihon-rs".to_string()));
     }
 
+    fn mark_chapter(&mut self, manga: usize, index: usize, read: bool) -> std::io::Result<()> {
+        if read {
+            self.remember_source(manga)?;
+        }
+        let title = &self.mangas[manga];
+        let chapter = title.chapters.as_ref().and_then(|c| c.get(index))
+            .ok_or_else(|| std::io::Error::other("Chapter unavailable"))?;
+        self.progress.mark(&title.name, &chapter.name, chapter.pages.len(), read)
+    }
+
     fn finish_details(&mut self, ctx: &egui::Context, manga_idx: usize, actions: desktop::DetailActions) {
         let name = self.mangas[manga_idx].name.clone();
         let pal = self.pal();
-        let desktop::DetailActions { open: open_request, download: download_request, delete: delete_chapter_request,
+        if let Some((index, read)) = actions.mark {
+            self.mark_error = self.mark_chapter(manga_idx, index, read).err().map(|e| e.to_string());
+        }
+        if let Some(error) = self.mark_error.clone() {
+            let mut done = false;
+            let cancel = modal::show(ctx, "mark-error", &pal, 440.,
+                desktop::tr("İlerleme kaydedilemedi", "Could not save progress"), |ui,_| {
+                    modal::description(ui, &pal, &error);
+                    ui.add_space(16.);
+                    modal::footer(ui, |ui| {
+                        done = ui_theme::m3_button(ui, &pal, ButtonKind::Filled,
+                            desktop::tr("Tamam", "OK"), None, true).clicked();
+                    });
+                });
+            if cancel || done {
+                self.mark_error = None;
+                modal::dismiss(ctx);
+            }
+        }
+        let desktop::DetailActions { mark: _, open: open_request, download: download_request, delete: delete_chapter_request,
             add: add_library, remove: remove_library, delete_all: delete_all_downloads,
             translate: translate_request, delete_translation: delete_translation_request } = actions;
         #[cfg(translation)]
@@ -8137,9 +7552,11 @@ impl ReaderApp {
                             pal.on_surface_variant,
                         );
                         let shown = (*page + 1).min((*total).max(1));
-                        let meta = crate::trf!("Sayfa {shown}/{}  •  {}  •  devam et", "Page {shown}/{}  •  {}  •  continue", (*total).max(1),
-                            format_ago(now, *at)
-                        );
+                        let meta = if shown == *total {
+                            crate::trf!("Tamamlandı  •  {}", "Finished  •  {}", format_ago(now, *at))
+                        } else {
+                            crate::trf!("Sayfa {shown}/{}  •  {}  •  devam et", "Page {shown}/{}  •  {}  •  continue", total, format_ago(now, *at))
+                        };
                         let meta_font = ui_theme::font_regular(12.0);
                         let meta = ui_theme::ellipsize(ctx, &meta, &meta_font, max_w);
                         ui.painter().text(
@@ -8166,7 +7583,8 @@ impl ReaderApp {
                         if del_resp.clicked() {
                             delete_request = Some((manga_name.clone(), chapter_name.clone()));
                         } else if response.clicked() {
-                            open_request = Some((manga_name.clone(), chapter_name.clone(), *page));
+                            let resume = if shown == *total { 0 } else { *page };
+                            open_request = Some((manga_name.clone(), chapter_name.clone(), resume));
                         }
                         if (response.hovered() && !over_trash) || del_resp.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -8520,17 +7938,18 @@ impl ReaderApp {
             self.global_error = Some(crate::i18n::t("Arama için bir manga adı yazın.").to_string());
             return;
         }
-        let indices = global_search_source_indices(&self.online_sources, &self.global_lang_used);
-        self.global_sources = indices.clone();
-        self.global_searching = !indices.is_empty();
-        if indices.is_empty() {
+        let sources: Vec<OnlineSource> =
+            global_search_source_indices(&self.online_sources, &self.global_lang_used)
+                .into_iter()
+                .map(|index| self.online_sources[index].clone())
+                .collect();
+        self.global_sources = sources.iter().map(|source| source.id.clone()).collect();
+        self.global_searching = !sources.is_empty();
+        if sources.is_empty() {
             self.global_error = Some(crate::i18n::t("Bu dilde aranabilir kaynak yok.").to_string());
             return;
         }
-        for source_idx in indices {
-            let Some(source) = self.online_sources.get(source_idx).cloned() else {
-                continue;
-            };
+        for source in sources {
             let tx = self.ext_tx.clone();
             let ctx2 = ctx.clone();
             let q = query.clone();
@@ -8538,7 +7957,7 @@ impl ReaderApp {
                 let result = online_search(&source, &q);
                 let _ = tx.send(ExtMsg::GlobalSourceDone {
                     generation,
-                    source_idx,
+                    source_id: source.id,
                     result,
                 });
                 ctx2.request_repaint();
@@ -8546,8 +7965,11 @@ impl ReaderApp {
         }
     }
 
-    fn open_from_global(&mut self, ctx: &egui::Context, source_idx: usize, result: &SearchResult) {
-        self.online_source = Some(source_idx);
+    fn open_from_global(&mut self, ctx: &egui::Context, source_id: &str, result: &SearchResult) {
+        self.online_source = self
+            .online_sources
+            .iter()
+            .position(|source| source.id == source_id);
         self.open_online_manga(ctx, result);
         // The manga keeps its own source id; clearing `online_source` makes "back" from the
         // detail screen return to the global results instead of the single-source screen.
@@ -8643,30 +8065,34 @@ impl ReaderApp {
         }
         let results = std::mem::take(&mut self.global_results);
         struct GlobalSection<'a> {
+            /// Position in this frame's source list, only used to draw the covers.
             source_idx: usize,
+            source_id: String,
             name: String,
             state: Option<&'a Result<Vec<SearchResult>, String>>,
         }
         let sections: Vec<GlobalSection> = self
             .global_sources
             .iter()
-            .filter_map(|&src_idx| {
-                let name = self
+            .filter_map(|source_id| {
+                let source_idx = self
                     .online_sources
-                    .get(src_idx)
-                    .map(|source| display_source_name(&source.name))?;
+                    .iter()
+                    .position(|source| source.id == *source_id)?;
+                let name = display_source_name(&self.online_sources[source_idx].name);
                 let state = results
                     .iter()
-                    .find(|done| done.source_idx == src_idx)
+                    .find(|done| done.source_id == *source_id)
                     .map(|done| &done.result);
                 Some(GlobalSection {
-                    source_idx: src_idx,
+                    source_idx,
+                    source_id: source_id.clone(),
                     name,
                     state,
                 })
             })
             .collect();
-        let mut open_result: Option<(usize, SearchResult)> = None;
+        let mut open_result: Option<(String, SearchResult)> = None;
         let gen = self.global_gen;
         egui::ScrollArea::vertical()
             .id_salt(("global_results_scroll", gen))
@@ -8729,7 +8155,7 @@ impl ReaderApp {
                                 .online_results_grid(ui, ctx, pal, items, section.source_idx)
                             {
                                 if let Some(result) = items.get(idx) {
-                                    open_result = Some((section.source_idx, result.clone()));
+                                    open_result = Some((section.source_id.clone(), result.clone()));
                                 }
                             }
                             ui.add_space(14.0);
@@ -8766,8 +8192,8 @@ impl ReaderApp {
                 ui.add_space(20.0);
             });
         self.global_results = results;
-        if let Some((source_idx, result)) = open_result {
-            self.open_from_global(ctx, source_idx, &result);
+        if let Some((source_id, result)) = open_result {
+            self.open_from_global(ctx, &source_id, &result);
         }
     }
 
@@ -9281,7 +8707,7 @@ impl ReaderApp {
                                             .color(pal.on_surface),
                                     );
                                     ui.label(
-                                        egui::RichText::new(crate::i18n::t("Rust • egui masaüstü portu  •  v0.1.0"))
+                                        egui::RichText::new(crate::trf!("Sürüm {}", "Version {}", env!("CARGO_PKG_VERSION")))
                                             .font(ui_theme::font_regular(12.5))
                                             .color(pal.on_surface_variant),
                                     );
@@ -10930,6 +10356,9 @@ impl ReaderApp {
                         }
                     });
                 });
+                ui.add_space(10.0);
+                settings_section_label(ui, &pal, desktop::tr("Kitaplık yedeği", "Library backup"));
+                settings_card(ui, &pal, |ui| self.backup_controls(ui, &pal));
                 ui.add_space(18.0);
             });
         #[cfg(translation)]
@@ -10992,7 +10421,7 @@ impl ReaderApp {
             self.open_local_picker(mode);
         }
         if let Some(index) = remove_local_source {
-            self.remove_local_source(index);
+            self.remove_local_source(ctx, index);
         }
         if self.show_nsfw != nsfw {
             self.show_nsfw = nsfw;
@@ -11021,7 +10450,7 @@ impl ReaderApp {
             self.settings.save();
         }
         if refresh_library {
-            self.reload_library();
+            self.reload_library(ctx);
             self.ext_status = Some((crate::i18n::t("Kitaplık yeniden tarandı").to_string(), false));
         }
     }
@@ -11106,6 +10535,26 @@ impl ReaderApp {
     }
 
     // ==================================================================== Reader
+
+    fn reader_header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, pal: &Palette) {
+        let rect = ui.max_rect();
+        ui_theme::paint_hairline(ui.painter(), rect.left_bottom(), rect.right_bottom(), pal);
+        if self.settings.desktop {
+            self.desktop_reader_header(ui, ctx, pal);
+        } else {
+            self.reader_top_bar_ui(ui, ctx);
+        }
+    }
+
+    fn reader_footer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, pal: &Palette) {
+        let rect = ui.max_rect();
+        ui_theme::paint_hairline(ui.painter(), rect.left_top(), rect.right_top(), pal);
+        if self.settings.desktop {
+            self.desktop_reader_tools(ui, ctx, pal);
+        } else {
+            self.reader_bottom_bar_ui(ui, ctx);
+        }
+    }
 
     fn reader_top_bar_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let pal = Palette::mihon_dark();
@@ -11197,6 +10646,7 @@ impl ReaderApp {
                 if ui_theme::icon_button(ui, &pal, Icon::Close, crate::i18n::t("Okuyucuyu kapat (Esc)")).clicked() {
                     close = true;
                 }
+                self.fullscreen_button(ui, ctx, &pal);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.add_space(8.0);
                     if ui_theme::icon_button(ui, &pal, Icon::Back, crate::i18n::t("Geri (Esc)")).clicked() {
@@ -11204,6 +10654,7 @@ impl ReaderApp {
                     }
                     ui.add_space(4.0);
                     ui.vertical(|ui| {
+                        ui.add_space(8.0);
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(if chapter_title.is_empty() {
@@ -11362,377 +10813,43 @@ impl ReaderApp {
         }
     }
 
-    fn reader_pages_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn reader_pal(&self) -> Palette {
+        if self.settings.desktop {
+            desktop::reader_palette(&self.settings)
+        } else {
+            Palette::mihon_dark()
+        }
+    }
+
+    fn reader_notice_ui(&mut self, ui: &egui::Ui) {
+        let Some((text, until)) = &self.reader_notice else { return };
+        let left = until - ui.input(|i| i.time);
+        if left <= 0.0 {
+            self.reader_notice = None;
+            return;
+        }
+        let pal = self.reader_pal();
+        reader_status_overlay(ui, &pal, text, pal.on_surface);
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left));
+    }
+
+    fn reader_pages_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, paused: bool) {
         let mut nav = 0;
         let avail = ui.available_size();
         if self.reading_mode == ReadingMode::Webtoon {
-            let pal = Palette::mihon_dark();
-            let total = self.chapter().map_or(0, |c| c.pages.len());
-            if total == 0 {
-                let (message, color) = if self.loading_pages.is_some() {
-                    (crate::i18n::t("Sayfalar yükleniyor...").to_string(), pal.on_surface_variant)
-                } else if let Some(error) = &self.page_error {
-                    (error.clone(), pal.error)
-                } else {
-                    (
-                        crate::i18n::t("Webtoon sayfaları hazırlanıyor...").to_string(),
-                        pal.on_surface_variant,
-                    )
-                };
-                ui.vertical_centered(|ui| {
-                    ui.add_space((avail.y * 0.40).max(0.0));
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(message)
-                                .font(ui_theme::font_medium(16.0))
-                                .color(color),
-                        )
-                        .wrap(),
-                    );
-                });
-                return;
-            }
-            let key_scroll = ctx.input(|i| {
-                let bindings = &self.settings.key_bindings;
-                let mut direction = 0.0f32;
-                if bindings.any_down(i, BindAction::ScrollDown) {
-                    direction += 1.0;
-                }
-                if bindings.any_down(i, BindAction::ScrollUp) {
-                    direction -= 1.0;
-                }
-                direction * KEY_SCROLL_SPEED * i.stable_dt.clamp(0.001, 0.05)
-            });
-            if key_scroll != 0.0 {
-                ctx.request_repaint();
-            }
-            let mut request_pages: Vec<usize> = Vec::new();
-            #[cfg(translation)]
-            let mut translation_candidates: Vec<(f32, usize)> = Vec::new();
-            #[cfg(translation)]
-            let translation_keys: Vec<Option<crate::translation::TranslationKey>> =
-                if self.translation_enabled {
-                    self.chapter()
-                        .filter(|chapter| chapter.path.starts_with(&self.download_root))
-                        .map(|chapter| {
-                            chapter
-                                .pages
-                                .iter()
-                                .map(|page_ref| match page_ref {
-                                    PageRef::Local(page_name) => {
-                                        Some(self.translation_key_for_page(&chapter.path, page_name))
-                                    }
-                                    PageRef::Remote(_) => None,
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-            #[cfg(translation)]
-            let translations = &self.translation_cache;
-            let textures = &self.webtoon_textures;
-            let sizes = &self.webtoon_sizes;
-            let pending = &self.webtoon_pending;
-            let webtoon_error = self.webtoon_error.clone();
-            let zoom = self.webtoon_zoom;
-            let session = self.webtoon_session;
-            let jump_target = self.webtoon_scroll_to.map(|page| page.min(total - 1));
-            let jump_ready = jump_target
-                .filter(|&target| (0..=target).all(|page| self.webtoon_sizes.contains_key(&page)));
-            let mut first_visible: Option<usize> = None;
-            let mut next_unknown = total;
-            egui::ScrollArea::vertical()
-                .id_salt(("reader_webtoon_scroll", session))
-                .auto_shrink([false, false])
-                .animated(false)
-                .show_viewport(ui, |ui, viewport| {
-                    if key_scroll != 0.0 {
-                        ui.scroll_with_delta_animation(
-                            egui::vec2(0.0, -key_scroll),
-                            egui::style::ScrollAnimation::none(),
-                        );
-                    }
-                    // Consecutive webtoon pages must touch without any gap.
-                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-                    let full_w = ui.available_width().max(100.0);
-                    let width = (full_w * zoom).clamp(80.0, full_w);
-                    let x_off = ((full_w - width) * 0.5).max(0.0);
-                    let prefetch_top = viewport.min.y - WEBTOON_PREFETCH_BEHIND;
-                    let prefetch_bottom = viewport.max.y + WEBTOON_PREFETCH_AHEAD;
-                    let mut content_y = 0.0f32;
-                    let mut known = 0usize;
-                    while known < total {
-                        let Some(&size) = sizes.get(&known) else {
-                            break;
-                        };
-                        let [w, h] = size;
-                        let height = (h as f32 * width / (w.max(1) as f32)).ceil().max(1.0);
-                        let (row_rect, _) = ui.allocate_exact_size(
-                            egui::vec2(full_w, height),
-                            egui::Sense::hover(),
-                        );
-                        // `viewport` is relative to the content, while `row_rect` is in screen
-                        // coordinates, so visibility is computed from our own content cursor.
-                        let row_top = content_y;
-                        let row_bottom = content_y + height;
-                        content_y = row_bottom;
-                        let visible =
-                            row_bottom > viewport.min.y && row_top < viewport.max.y;
-                        if visible && first_visible.is_none() {
-                            first_visible = Some(known);
-                        }
-                        if Some(known) == jump_ready {
-                            // Shift past the page boundary (and the ScrollArea's outer
-                            // item spacing) so the target page becomes the focused page.
-                            let target_rect = row_rect.translate(egui::vec2(0.0, 6.0));
-                            ui.scroll_to_rect(target_rect, Some(egui::Align::TOP));
-                        }
-                        #[cfg(translation)]
-                        if !translation_keys.is_empty() {
-                            let ahead = (row_top - viewport.max.y).max(0.0);
-                            let behind = (viewport.min.y - row_bottom).max(0.0);
-                            if ahead <= WEBTOON_TRANSLATE_AHEAD
-                                && behind <= WEBTOON_TRANSLATE_BEHIND
-                            {
-                                translation_candidates.push((ahead.max(behind), known));
-                            }
-                        }
-                        // Overlap adjacent pages by a fraction of a pixel to hide any
-                        // anti-aliasing seam between two quads.
-                        let overlap = if known > 0 { 0.6 } else { 0.0 };
-                        let img_rect = egui::Rect::from_min_max(
-                            egui::pos2(row_rect.left() + x_off, row_rect.top() - overlap),
-                            egui::pos2(
-                                row_rect.left() + x_off + width,
-                                row_rect.bottom() + 0.6,
-                            ),
-                        );
-                        #[cfg(translation)]
-                        let translated_texture: Option<egui::TextureId> = translation_keys
-                            .get(known)
-                            .and_then(|key| key.as_ref())
-                            .and_then(|key| translations.get(key))
-                            .map(|page| page.texture.id());
-                        #[cfg(not(translation))]
-                        let translated_texture: Option<egui::TextureId> = None;
-                        if let Some(texture_id) = translated_texture
-                            .or_else(|| textures.get(&known).map(|(texture, _)| texture.id()))
-                        {
-                            if visible {
-                                ui.painter().image(
-                                    texture_id,
-                                    img_rect,
-                                    egui::Rect::from_min_max(
-                                        egui::pos2(0.0, 0.0),
-                                        egui::pos2(1.0, 1.0),
-                                    ),
-                                    egui::Color32::WHITE,
-                                );
-                            }
-                        } else {
-                            if visible {
-                                // Decoded texture is not ready yet (or was evicted to bound
-                                // memory); only visible pages draw a placeholder.
-                                ui.painter().rect_filled(
-                                    img_rect,
-                                    egui::Rounding::same(6.0),
-                                    egui::Color32::from_rgb(18, 18, 22),
-                                );
-                                let label = if pending.contains(&known) {
-                                    crate::trf!("Sayfa {} yükleniyor...", "Loading page {}...", known + 1)
-                                } else {
-                                    crate::trf!("Sayfa {}", "Page {}", known + 1)
-                                };
-                                ui.painter().text(
-                                    img_rect.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    label,
-                                    ui_theme::font_regular(13.0),
-                                    pal.on_surface_variant,
-                                );
-                            }
-                            if webtoon_error.is_none()
-                                && !pending.contains(&known)
-                                && row_top <= prefetch_bottom
-                                && row_bottom >= prefetch_top
-                                && request_pages.len() < WEBTOON_PREFETCH_MAX_PER_FRAME
-                            {
-                                request_pages.push(known);
-                            }
-                        }
-                        known += 1;
-                    }
-                    next_unknown = known;
-                    if known < total {
-                        let (prect, prect_resp) = ui.allocate_exact_size(
-                            egui::vec2(full_w, 360.0),
-                            egui::Sense::click(),
-                        );
-                        let prect_top = content_y;
-                        let prect_bottom = prect_top + 360.0;
-                        let prect_visible =
-                            prect_bottom >= viewport.min.y && prect_top <= viewport.max.y;
-                        #[cfg(translation)]
-                        if !translation_keys.is_empty() {
-                            // The next page can be translated before its original image (and
-                            // therefore its height) is fetched; useful for tall webtoon pages.
-                            let ahead = (prect_top - viewport.max.y).max(0.0);
-                            if ahead <= WEBTOON_TRANSLATE_AHEAD {
-                                translation_candidates.push((ahead, known));
-                            }
-                        }
-                        if let Some(error) = &webtoon_error {
-                            if prect_visible {
-                                ui.painter().text(
-                                    prect.center() + egui::vec2(0.0, -12.0),
-                                    egui::Align2::CENTER_CENTER,
-                                    error.clone(),
-                                    ui_theme::font_regular(14.0),
-                                    pal.error,
-                                );
-                                ui.painter().text(
-                                    prect.center() + egui::vec2(0.0, 12.0),
-                                    egui::Align2::CENTER_CENTER,
-                                    crate::i18n::t("Yeniden denemek için dokunun"),
-                                    ui_theme::font_regular(12.0),
-                                    pal.on_surface_variant,
-                                );
-                            }
-                            if prect_resp.clicked() {
-                                request_pages.clear();
-                                request_pages.push(known);
-                            }
-                        } else {
-                            if prect_visible {
-                                let msg = if pending.contains(&known) {
-                                    crate::trf!("Sayfa {} yükleniyor...", "Loading page {}...", known + 1)
-                                } else {
-                                    crate::trf!("Sayfa {} sırada...", "Page {} queued...", known + 1)
-                                };
-                                ui.painter().text(
-                                    prect.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    msg,
-                                    ui_theme::font_regular(14.0),
-                                    pal.on_surface_variant,
-                                );
-                            }
-                            if !pending.contains(&known)
-                                && prect_top <= prefetch_bottom
-                                && request_pages.len() < WEBTOON_PREFETCH_MAX_PER_FRAME
-                            {
-                                request_pages.push(known);
-                            }
-                        }
-                    } else {
-                        ui.add_space(24.0);
-                    }
-                });
-            if let Some(focus) = first_visible {
-                let previous_focus = self.webtoon_focus;
-                self.webtoon_focus = focus;
-                if focus != previous_focus {
-                    self.record_webtoon_progress(focus);
-                }
-            }
-            if let Some(target) = jump_ready {
-                self.webtoon_scroll_to = None;
-                self.webtoon_focus = target;
-                self.record_webtoon_progress(target);
-                ctx.request_repaint();
-            }
-            for page in request_pages {
-                self.webtoon_request_page(ctx, page);
-            }
-            if jump_ready.is_none() {
-                if let Some(target) = jump_target {
-                    if self.webtoon_error.is_none() {
-                        let mut missing = 0usize;
-                        for page in next_unknown..=target {
-                            if self.webtoon_sizes.contains_key(&page) {
-                                continue;
-                            }
-                            missing += 1;
-                            if !self.webtoon_pending.contains(&page) {
-                                self.webtoon_request_page(ctx, page);
-                            }
-                            if missing >= WEBTOON_JUMP_LOAD_BATCH {
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-            #[cfg(translation)]
-            {
-                translation_candidates.sort_by(|a, b| {
-                    a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1))
-                });
-                translation_candidates.truncate(WEBTOON_TRANSLATE_NEAR_PAGES);
-                self.webtoon_translation_pages = if translation_keys.is_empty() {
-                    Vec::new()
-                } else {
-                    translation_candidates.iter().map(|&(_, page)| page).collect()
-                };
-                if !translation_keys.is_empty() {
-                    for &(_, page) in &translation_candidates {
-                        if self.translation_pending.len() >= WEBTOON_TRANSLATE_MAX_PENDING {
-                            break;
-                        }
-                        self.request_webtoon_page_translation(ctx, page);
-                    }
-                }
-                if self.translation_enabled && self.webtoon_scroll_to.is_none() {
-                    let status: Option<(String, egui::Color32)> =
-                        match self.current_translation_key() {
-                            Some(key) => {
-                                if let Some(error) = self.translation_errors.get(&key) {
-                                    Some((error.clone(), pal.error))
-                                } else {
-                                    let any_pending = self.chapter().is_some_and(|chapter| {
-                                        self.translation_pending_keys.iter().any(|key| {
-                                            key.chapter_path == chapter.path
-                                        })
-                                    });
-                                    any_pending.then(|| {
-                                        (
-                                            crate::trf!("Çevriliyor…", "Translating…"),
-                                            pal.on_surface_variant,
-                                        )
-                                    })
-                                }
-                            }
-                            None => None,
-                        };
-                    if let Some((text, color)) = status {
-                        reader_status_overlay(ui, &pal, &text, color);
-                    }
-                }
-            }
-            if let Some(target) = self.webtoon_scroll_to {
-                let (text, color) = if let Some(error) = &self.webtoon_error {
-                    (error.clone(), pal.error)
-                } else {
-                    (
-                        crate::trf!("Sayfa {} hazırlanıyor…", "Preparing page {}…", target + 1),
-                        pal.on_surface_variant,
-                    )
-                };
-                reader_status_overlay(ui, &pal, &text, color);
-            }
+            self.reader_webtoon_ui(ui, ctx, paused);
+            self.reader_notice_ui(ui);
             return;
         }
         let reverse = self.reading_mode == ReadingMode::Rtl;
-        let page_data = self.current.as_ref().map(|page| (page.texture.id(), page.size));
-        if let Some((texture_id, [w, h])) = page_data {
-            let (wf, hf) = (w as f32, h as f32);
-            let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        self.record_displayed_page(self.current.is_some());
+        if let Some(page) = self.current.clone() {
+            let (wf, hf) = (page.size[0] as f32, page.size[1] as f32);
             if self.fit_width {
                 let scale = (avail.x / wf).min(1.5);
                 let size = egui::vec2(wf * scale, hf * scale);
                 let key_scroll = ctx.input(|i| {
+                    if paused { return 0.; }
                     let bindings = &self.settings.key_bindings;
                     let mut direction = 0.0f32;
                     if bindings.any_down(i, BindAction::ScrollDown) {
@@ -11746,10 +10863,14 @@ impl ReaderApp {
                 if key_scroll != 0.0 {
                     ctx.request_repaint();
                 }
-                egui::ScrollArea::vertical()
+                let mut scroll = egui::ScrollArea::vertical()
                     .id_salt("reader_fit_width")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                    .auto_shrink([false, false]);
+                if self.fit_width_page != self.current_key {
+                    self.fit_width_page = self.current_key;
+                    scroll = scroll.vertical_scroll_offset(0.0);
+                }
+                scroll.show(ui, |ui| {
                         if key_scroll != 0.0 {
                             ui.scroll_with_delta_animation(
                                 egui::vec2(0.0, -key_scroll),
@@ -11758,7 +10879,7 @@ impl ReaderApp {
                         }
                         ui.vertical_centered(|ui| {
                             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::click());
-                            ui.painter().image(texture_id, rect, uv, egui::Color32::WHITE);
+                            page.paint(ui.painter(), rect);
                             nav |= click_zones(ui, rect, reverse);
                         });
                     });
@@ -11770,31 +10891,11 @@ impl ReaderApp {
                     ui.min_rect().top() + ((avail.y - size.y) * 0.5).max(0.0),
                 );
                 let rect = egui::Rect::from_min_size(pos, size);
-                ui.painter().image(texture_id, rect, uv, egui::Color32::WHITE);
+                page.paint(ui.painter(), rect);
                 nav |= click_zones(ui, rect, reverse);
             }
         } else {
-            let pal = Palette::mihon_dark();
-            let (message, color) = if self.loading_pages.is_some() {
-                (crate::i18n::t("Sayfalar yükleniyor...").to_string(), pal.on_surface_variant)
-            } else if self.page_loading {
-                (crate::i18n::t("Sayfa yükleniyor...").to_string(), pal.on_surface_variant)
-            } else if let Some(error) = &self.page_error {
-                (error.clone(), pal.error)
-            } else {
-                (crate::i18n::t("Sayfa yükleniyor...").to_string(), pal.on_surface_variant)
-            };
-            ui.vertical_centered(|ui| {
-                ui.add_space((avail.y * 0.40).max(0.0));
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(message)
-                            .font(ui_theme::font_medium(16.0))
-                            .color(color),
-                    )
-                    .wrap(),
-                );
-            });
+            self.reader_message(ui, ctx);
         }
         #[cfg(translation)]
         {
@@ -11818,6 +10919,7 @@ impl ReaderApp {
                 }
             }
         }
+        self.reader_notice_ui(ui);
         let ctx2 = ui.ctx().clone();
         if nav < 0 {
             self.prev_page(&ctx2);
@@ -11825,6 +10927,10 @@ impl ReaderApp {
             self.next_page(&ctx2);
         }
     }
+}
+
+fn no_newer_chapters() -> String {
+    crate::trf!("Daha yeni bölüm yok", "No newer chapters")
 }
 
 /// Bottom-center status pill shown over the reader (page preparation / translation status).
@@ -12088,6 +11194,7 @@ fn chapter_translation_tooltip(info: ChapterTranslationInfo, clickable: bool) ->
 
 #[derive(Clone, Copy)]
 enum ChapterRowAction {
+    Mark(bool),
     Download,
     Delete,
     Translate,
@@ -12198,7 +11305,23 @@ fn chapter_row(
             "Delete saved translation"
         )));
     }
-    let row_action = if translate_response.as_ref().is_some_and(|resp| resp.clicked())
+    let mut mark = None;
+    main_response.context_menu(|ui| {
+        ui.set_min_width(160.0);
+        if !progress.is_some_and(progress_is_completed)
+            && ui.button(crate::trf!("Okundu olarak işaretle", "Mark as read")).clicked()
+        {
+            mark = Some(true);
+            ui.close_menu();
+        }
+        if progress.is_some() && ui.button(crate::trf!("Okunmadı olarak işaretle", "Mark as unread")).clicked() {
+            mark = Some(false);
+            ui.close_menu();
+        }
+    });
+    let row_action = if let Some(read) = mark {
+        Some(ChapterRowAction::Mark(read))
+    } else if translate_response.as_ref().is_some_and(|resp| resp.clicked())
         && translation_clickable
     {
         Some(ChapterRowAction::Translate)
@@ -13382,20 +12505,6 @@ fn decode_page_bitmap(bytes: &[u8]) -> Result<egui::ColorImage, String> {
     })
 }
 
-fn page_texture_from_bitmap(
-    ctx: &egui::Context,
-    key: (usize, usize, usize),
-    color: egui::ColorImage,
-) -> (egui::TextureHandle, [usize; 2]) {
-    let size = color.size;
-    let texture = ctx.load_texture(
-        format!("page-{}-{}-{}", key.0, key.1, key.2),
-        color,
-        egui::TextureOptions::LINEAR,
-    );
-    (texture, size)
-}
-
 fn dialog_option_button(
     ui: &mut egui::Ui,
     pal: &Palette,
@@ -13735,6 +12844,10 @@ impl eframe::App for ReaderApp {
         if ctx.input(|i| !i.events.is_empty()) {
             touch_ui_activity();
         }
+        let blocked = modal::begin(ctx, self.settings.reduce_motion);
+        if blocked {
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
+        }
         let dropped_paths: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -13742,7 +12855,8 @@ impl eframe::App for ReaderApp {
                 .filter_map(|file| file.path.clone())
                 .collect()
         });
-        if !dropped_paths.is_empty() {
+        let allow_drop = self.local_picker.as_ref().map_or(!blocked, |p| !p.backup) && !self.captcha.is_active();
+        if allow_drop && !dropped_paths.is_empty() {
             if let Err(error) = self.add_local_paths(ctx, dropped_paths) {
                 self.library_error = Some(error);
             }
@@ -13773,17 +12887,16 @@ impl eframe::App for ReaderApp {
         }
         if !self.reader_open
             && (self.current.is_some()
-                || !self.webtoon_textures.is_empty()
-                || !self.webtoon_sizes.is_empty())
+                || !self.page_cache.is_empty()
+                || !self.webtoon.is_empty())
         {
             // Free decoded page textures as soon as the reader closes.
+            thread::spawn(local::release_archives);
+            self.page_cache.clear();
+            self.fit_width_page = None;
             self.current = None;
             self.current_key = None;
-            self.webtoon_textures.clear();
-            self.webtoon_sizes.clear();
-            self.webtoon_pending.clear();
-            self.webtoon_error = None;
-            self.webtoon_focus = 0;
+            self.webtoon.open(0);
         }
         #[cfg(translation)]
         if !self.reader_open
@@ -13803,7 +12916,6 @@ impl eframe::App for ReaderApp {
         }
         if !self.reader_open {
             self.page_picker_open = false;
-            self.webtoon_scroll_to = None;
         }
         if self.tab != Tab::Browse
             || self.online_source.is_some()
@@ -13831,7 +12943,7 @@ impl eframe::App for ReaderApp {
         if !(self.tab == Tab::More && self.more_page == MorePage::Settings) {
             self.key_capture = None;
         }
-        let captcha_active = self.captcha.is_active();
+        let captcha_active = self.captcha.ui(ctx, &self.pal());
         let translation_dialog_open = {
             #[cfg(translation)]
             {
@@ -13846,66 +12958,38 @@ impl eframe::App for ReaderApp {
             self.desktop_nav(ctx, captcha_active);
         }
         if self.reader_open {
-            if !captcha_active && !self.page_picker_open && !translation_dialog_open {
+            let paused = blocked || captcha_active || self.page_picker_open || translation_dialog_open;
+            if !paused {
                 self.handle_keys(ctx);
             }
             if self.reader_open {
-                let reader_pal = if self.settings.desktop { desktop::reader_palette(&self.settings) } else { Palette::mihon_dark() };
-                egui::TopBottomPanel::top("reader_top")
-                    .exact_height(54.0)
-                    .frame(
-                        egui::Frame::none()
-                            .fill(reader_pal.surface_container)
-                            .inner_margin(egui::Margin::same(0.0)),
-                    )
-                    .show(ctx, |ui| {
-                        let rect = ui.max_rect();
-                        ui_theme::paint_hairline(
-                            ui.painter(),
-                            rect.left_bottom(),
-                            rect.right_bottom(),
-                            &reader_pal,
-                        );
-                        if self.settings.desktop {
-                            self.desktop_reader_header(ui, ctx, &reader_pal);
-                        } else {
-                            self.reader_top_bar_ui(ui, ctx);
-                        }
-                    });
-                egui::TopBottomPanel::bottom("reader_bottom")
-                    .exact_height(50.0)
-                    .frame(
-                        egui::Frame::none()
-                            .fill(reader_pal.surface_container)
-                            .inner_margin(egui::Margin::same(0.0)),
-                    )
-                    .show(ctx, |ui| {
-                        let rect = ui.max_rect();
-                        ui_theme::paint_hairline(
-                            ui.painter(),
-                            rect.left_top(),
-                            rect.right_top(),
-                            &reader_pal,
-                        );
-                        if self.settings.desktop {
-                            self.desktop_reader_tools(ui, ctx, &reader_pal);
-                        } else {
-                            self.reader_bottom_bar_ui(ui, ctx);
-                        }
-                    });
+                let reader_pal = self.reader_pal();
+                if !self.fullscreen.on {
+                    let frame = egui::Frame::none().fill(reader_pal.surface_container);
+                    egui::TopBottomPanel::top("reader_top")
+                        .exact_height(READER_HEADER)
+                        .frame(frame)
+                        .show(ctx, |ui| self.reader_header(ui, ctx, &reader_pal));
+                    egui::TopBottomPanel::bottom("reader_bottom")
+                        .exact_height(READER_FOOTER)
+                        .frame(frame)
+                        .show(ctx, |ui| self.reader_footer(ui, ctx, &reader_pal));
+                }
                 egui::CentralPanel::default()
                     .frame(
                         egui::Frame::none()
                             .fill(egui::Color32::from_rgb(8, 8, 10))
                             .inner_margin(egui::Margin::same(0.0)),
                     )
-                    .show(ctx, |ui| self.reader_pages_ui(ui, ctx));
+                    .show(ctx, |ui| self.reader_pages_ui(ui, ctx, paused || self.page_picker_open));
+                self.fullscreen_bars(ctx, &reader_pal);
             }
             if self.reader_open && self.page_picker_open {
-                self.page_picker_dialog(ctx, &Palette::mihon_dark());
+                self.page_picker_dialog(ctx, &self.reader_pal());
             }
         }
         if !self.reader_open {
+            self.set_fullscreen(ctx, false);
             let pal = self.pal();
             if !pal.desktop && self.show_bottom_nav() {
                 egui::TopBottomPanel::bottom("mihon_nav")
@@ -13969,7 +13053,7 @@ impl eframe::App for ReaderApp {
             let pal = self.pal();
             self.translation_delete_dialog(ctx, &pal);
         }
-        if !ctx.input(|i| i.raw.hovered_files.is_empty()) {
+        if allow_drop && !ctx.input(|i| i.raw.hovered_files.is_empty()) {
             let pal = self.pal();
             let screen = ctx.screen_rect();
             let painter = ctx.layer_painter(egui::LayerId::new(
@@ -13999,8 +13083,9 @@ impl eframe::App for ReaderApp {
                 pal.on_surface_variant,
             );
         }
-        self.captcha.ui(ctx);
         self.local_picker_ui(ctx);
+        self.backup_dialog(ctx);
+        modal::finish(ctx);
         trim_covers(&mut self.cover_textures, ctx.cumulative_pass_nr());
     }
 }
@@ -14038,7 +13123,7 @@ mod tests {
         assert_eq!((done.remaining(), done.percent()), (0, 100));
     }
 
-    fn test_source(id: &str, lang: &str, apk_pkg: Option<&str>) -> OnlineSource {
+    pub(super) fn test_source(id: &str, lang: &str, apk_pkg: Option<&str>) -> OnlineSource {
         let kind = if let Some(pkg) = apk_pkg {
             OnlineSourceKind::Apk {
                 jar: PathBuf::from("test.jar"),
@@ -14296,6 +13381,101 @@ mod tests {
         }
         let latest = progress.latest_for_titles(["A", "B", "Unread"].into_iter());
         assert_eq!(latest, HashMap::from([("A", 50), ("B", 30), ("Unread", 0)]));
+    }
+
+    #[test]
+    fn page_turns_keep_a_damaged_history_and_never_replace_an_unreadable_one() {
+        let dir = std::env::temp_dir().join(format!("mihon-progress-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("progress.tsv");
+        let torn = b"A\tone\t3\t12\t5\nB\ttw\xc3\nC\tone\t2\t9\t7\nD\tone\t4".to_vec();
+        fs::write(&file, &torn).unwrap();
+        let mut log = Progress::from_path(Some(file.clone()));
+        log.set("E", "one", 1, 4);
+        let saved = Progress::from_path(Some(file.clone()));
+        assert_eq!(saved.get("A", "one").unwrap().page, 3);
+        assert_eq!(saved.get("C", "one").unwrap().page, 2);
+        assert_eq!(saved.get("E", "one").unwrap().page, 1);
+        assert_eq!(fs::read(dir.join("progress.tsv.damaged")).unwrap(), torn);
+        // Only the history and its kept original remain, no temporary files.
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+
+        // A directory in its place fails to load the way a drive or permission error would.
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        let mut log = Progress::from_path(Some(file.clone()));
+        fs::remove_dir(&file).unwrap();
+        fs::write(&file, "A\tone\t3\t12\t5\n").unwrap();
+        log.set("E", "one", 1, 4);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "A\tone\t3\t12\t5\n");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_loaded_requested_page_can_finish_a_chapter() {
+        let mut session = ReadingSession::default();
+        assert!(!session.displayed(2, 3, true));
+        session.pending = Some(2);
+        assert!(!session.displayed(2, 3, false));
+        assert!(!session.displayed(1, 3, true));
+        assert!(!session.finished);
+        assert!(session.displayed(2, 3, true));
+        assert!(session.finished);
+        assert!(!session.displayed(2, 3, true));
+
+        let saved = ProgressEntry { page: 2, total: 3, at: 7 };
+        let mut resumed = ReadingSession::open(Some(&saved));
+        resumed.pending = Some(1);
+        assert!(!resumed.displayed(1, 3, true));
+        assert!(resumed.finished);
+    }
+
+    #[test]
+    fn another_key_does_not_turn_a_repeat_into_a_new_press() {
+        let mut input = egui::InputState::default();
+        for (key, repeat) in [(egui::Key::PageDown, true), (egui::Key::Escape, true),
+                              (egui::Key::F11, true), (egui::Key::A, false)] {
+            input.events.push(egui::Event::Key {
+                key, physical_key: None, pressed: true, repeat, modifiers: Default::default(),
+            });
+            assert_eq!(settings::pressed_once(&input, key), !repeat);
+        }
+        assert!(!settings::pressed_once(&input, egui::Key::PageDown));
+    }
+
+    #[test]
+    fn progress_names_with_control_characters_round_trip_beside_legacy_percent_signs() {
+        let path = std::env::temp_dir().join(format!("mihon-names-{}.tsv", std::process::id()));
+        fs::write(&path, "A%09B\tOne%0A\t2\t3\t1\n").unwrap();
+        let mut log = Progress::from_path(Some(path.clone()));
+        log.mark("A\tB", "One\n", 8, true).unwrap();
+        let log = Progress::from_path(Some(path.clone()));
+        assert_eq!(log.get("A%09B", "One%0A").unwrap().page, 2);
+        assert_eq!(log.get("A\tB", "One\n").unwrap().page, 7);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn manual_read_state_survives_reload_and_failed_writes_preserve_progress() {
+        let dir = std::env::temp_dir().join(format!("mihon-mark-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("progress.tsv");
+        let mut log = Progress::from_path(Some(path.clone()));
+        log.set("A", "one", 4, 10);
+        log.mark("A", "one", 0, true).unwrap();
+        log.mark("B", "two", 0, true).unwrap();
+        let mut log = Progress::from_path(Some(path.clone()));
+        assert_eq!(log.get("A", "one").unwrap().page, 9);
+        assert!(progress_is_completed(log.get("B", "two").unwrap()));
+        log.mark("A", "one", 10, false).unwrap();
+        let mut log = Progress::from_path(Some(path));
+        assert!(log.get("A", "one").is_none());
+        log.path = Some(dir.clone());
+        assert!(log.mark("B", "two", 0, false).is_err());
+        assert!(progress_is_completed(log.get("B", "two").unwrap()));
+        assert!(log.mark("A", "one", 10, true).is_err());
+        assert!(log.get("A", "one").is_none());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

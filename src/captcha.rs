@@ -150,7 +150,7 @@ impl CaptchaUi {
     }
 
     /// Draws the overlay while a captcha is active. Returns true if it captured input.
-    pub fn ui(&mut self, ctx: &egui::Context) -> bool {
+    pub fn ui(&mut self, ctx: &egui::Context, pal: &Palette) -> bool {
         let (active, generation, frame, crop_x, crop_y) = {
             let state = match self.shared.lock() {
                 Ok(state) => state,
@@ -164,7 +164,7 @@ impl CaptchaUi {
                 state.crop_y,
             )
         };
-        if !active {
+        if !active && !crate::gui::modal::is_open(ctx, "verification") {
             if self.texture.is_some() || self.cancel_sent || self.seen_generation != generation {
                 self.texture = None;
                 self.cancel_sent = false;
@@ -173,7 +173,7 @@ impl CaptchaUi {
             }
             return false;
         }
-        if generation != self.seen_generation {
+        if active && generation != self.seen_generation {
             self.seen_generation = generation;
             if let Some(jpeg) = frame {
                 if let Ok(decoded) = image::load_from_memory(&jpeg) {
@@ -189,116 +189,113 @@ impl CaptchaUi {
             }
         }
 
-        let pal = Palette::mihon_dark();
-        let screen = ctx.screen_rect();
-        egui::Area::new(egui::Id::new("captcha-backdrop"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| {
-                let (rect, _) =
-                    ui.allocate_exact_size(screen.size(), egui::Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(180));
-            });
-
         let mut clicked: Option<(f32, f32)> = None;
         let mut cancel = false;
-        egui::Area::new(egui::Id::new("captcha-overlay"))
-            .order(egui::Order::Tooltip)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(pal.surface_high)
-                    .inner_margin(egui::Margin::symmetric(22.0, 18.0))
-                    .stroke(egui::Stroke::new(
-                        1.0_f32,
-                        Palette::alpha(pal.outline_variant, 200),
-                    ))
-                    .rounding(egui::Rounding::same(20.0))
-                    .show(ui, |ui| {
-                        ui.set_max_width(560.0);
-                        ui.label(
-                            egui::RichText::new(crate::i18n::t("Doğrulama gerekli"))
-                                .font(ui_theme::font_medium(20.0))
-                                .color(pal.on_surface),
+        let dismissed = crate::gui::modal::show(
+            ctx,
+            "verification",
+            pal,
+            608.,
+            crate::i18n::t("Doğrulama gerekli"),
+            |ui, _| {
+                crate::gui::modal::description(ui, pal, crate::i18n::t("Cloudflare Turnstile doğrulaması otomatik tamamlanıyor. Gerekirse aşağıdaki kutucuğa tıklayın."));
+                ui.add_space(10.);
+                if let Some(texture) = &self.texture {
+                    let base = egui::vec2(texture.size()[0] as f32, texture.size()[1] as f32);
+                    let scale = (ui.available_width() / base.x).min(430.0 / base.y).min(1.0);
+                    let size = base * scale;
+                    ui.vertical_centered(|ui| {
+                        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+                        ui.put(
+                            rect,
+                            egui::Image::new(egui::load::SizedTexture::new(texture.id(), size)),
                         );
-                        ui.add_space(2.0);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(
-                                    crate::i18n::t("Cloudflare Turnstile doğrulaması otomatik tamamlanıyor. Gerekirse aşağıdaki kutucuğa tıklayın."),
-                                )
-                                .font(ui_theme::font_regular(13.0))
-                                .color(pal.on_surface_variant),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(10.0);
-                        if let Some(texture) = &self.texture {
-                            let base = egui::vec2(
-                                texture.size()[0] as f32,
-                                texture.size()[1] as f32,
-                            );
-                            let scale = (600.0 / base.x).min(430.0 / base.y).min(1.0);
-                            let size = base * scale;
-                            ui.vertical_centered(|ui| {
-                                let (rect, response) =
-                                    ui.allocate_exact_size(size, egui::Sense::click());
-                                ui.put(
-                                    rect,
-                                    egui::Image::new(egui::load::SizedTexture::new(
-                                        texture.id(),
-                                        size,
-                                    )),
-                                );
-                                if response.hovered() {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                }
-                                if response.clicked() {
-                                    if let Some(pos) = response.interact_pointer_pos() {
-                                        let rel = pos - rect.min;
-                                        clicked = Some((rel.x / scale, rel.y / scale));
-                                    }
-                                }
-                            });
-                        } else {
-                            ui.add_space(34.0);
-                            ui.vertical_centered(|ui| {
-                                ui.label(
-                                    egui::RichText::new(crate::i18n::t("Doğrulama hazırlanıyor..."))
-                                        .font(ui_theme::font_regular(14.0))
-                                        .color(pal.on_surface_variant),
-                                );
-                            });
-                            ui.add_space(34.0);
+                        if response.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            if ui_theme::m3_button(
-                                ui,
-                                &pal,
-                                ButtonKind::Tonal,
-                                crate::i18n::t("İptal (Esc)"),
-                                None,
-                                true,
-                            )
-                            .clicked()
-                            {
-                                cancel = true;
+                        if response.clicked() {
+                            if let Some(pos) = response.interact_pointer_pos() {
+                                let rel = pos - rect.min;
+                                clicked = Some((rel.x / scale, rel.y / scale));
                             }
-                        });
+                        }
                     });
-            });
+                } else {
+                    ui.add_space(34.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            egui::RichText::new(crate::i18n::t("Doğrulama hazırlanıyor..."))
+                                .font(ui_theme::font_regular(14.0))
+                                .color(pal.on_surface_variant),
+                        );
+                    });
+                    ui.add_space(34.0);
+                }
 
+                ui.add_space(12.);
+                crate::gui::modal::footer(ui, |ui| {
+                    cancel = ui_theme::m3_button(
+                        ui,
+                        pal,
+                        ButtonKind::Tonal,
+                        crate::i18n::t("İptal"),
+                        None,
+                        true,
+                    )
+                    .clicked();
+                });
+            },
+        );
+
+        if !active {
+            // Keep the last image alive until the paint-only exit completes.
+            crate::gui::modal::dismiss_with_texture(ctx, self.texture.take());
+            self.seen_generation = generation;
+            self.cancel_sent = false;
+            return false;
+        }
         if let Some((x, y)) = clicked {
             self.send(&format!("click {:.0} {:.0}", crop_x + x, crop_y + y));
         }
-        if cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if cancel || dismissed {
             if !self.cancel_sent {
                 self.cancel_sent = true;
                 self.send("cancel");
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completed_verification_returns_focus_to_the_previous_control() {
+        let ctx = egui::Context::default();
+        ui_theme::install_fonts(&ctx);
+        let mut overlay = CaptchaUi {
+            shared: Arc::new(Mutex::new(Shared::default())),
+            texture: None,
+            seen_generation: 0,
+            cancel_sent: false,
+        };
+        let mut previous = None;
+        for active in [true, true, false] {
+            overlay.shared.lock().unwrap().active = active;
+            let _ = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let button = ui.button("Open");
+                    if previous.is_none() {
+                        button.request_focus();
+                        previous = Some(button.id);
+                    }
+                });
+                assert_eq!(overlay.ui(ctx, &Palette::mihon_dark()), active);
+                assert_eq!(crate::gui::modal::is_open(ctx, "verification"), active);
+            });
+        }
+        assert_eq!(ctx.memory(|m| m.focused()), previous);
     }
 }

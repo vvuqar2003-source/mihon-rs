@@ -619,6 +619,8 @@ pub enum Icon {
     Cloud,
     File,
     Translate,
+    Fullscreen,
+    FullscreenExit,
 }
 
 pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32, stroke_w: f32) {
@@ -735,6 +737,18 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         }
         Icon::Play => {
             fill_poly(&[(8.0, 5.4), (19.2, 12.0), (8.0, 18.6)]);
+        }
+        Icon::Fullscreen => {
+            line(&[(4.5, 9.0), (4.5, 4.5), (9.0, 4.5)]);
+            line(&[(15.0, 4.5), (19.5, 4.5), (19.5, 9.0)]);
+            line(&[(19.5, 15.0), (19.5, 19.5), (15.0, 19.5)]);
+            line(&[(9.0, 19.5), (4.5, 19.5), (4.5, 15.0)]);
+        }
+        Icon::FullscreenExit => {
+            line(&[(4.5, 9.0), (9.0, 9.0), (9.0, 4.5)]);
+            line(&[(15.0, 4.5), (15.0, 9.0), (19.5, 9.0)]);
+            line(&[(19.5, 15.0), (15.0, 15.0), (15.0, 19.5)]);
+            line(&[(9.0, 19.5), (9.0, 15.0), (4.5, 15.0)]);
         }
         Icon::Close => {
             line(&[(6.0, 6.0), (18.0, 18.0)]);
@@ -875,6 +889,13 @@ pub enum ButtonKind {
     Error,
 }
 
+pub(crate) fn button_widths(ui: &Ui, label: &str, icon: Option<Icon>) -> (f32, f32, f32) {
+    let text = ui.painter().layout_no_wrap(label.to_owned(), font_medium(14.), Color32::WHITE);
+    let icon_w = if icon.is_some() { 26. } else { 0. };
+    let content = text.size().x + icon_w;
+    (content, (content + 40.).max(64.), icon_w)
+}
+
 pub fn m3_button(
     ui: &mut Ui,
     pal: &Palette,
@@ -884,13 +905,7 @@ pub fn m3_button(
     enabled: bool,
 ) -> Response {
     let font = font_medium(14.0);
-    let text_w = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE)
-        .size()
-        .x;
-    let icon_w = if icon.is_some() { 18.0 + 8.0 } else { 0.0 };
-    let width = (text_w + icon_w + 40.0).max(64.0);
+    let (content_w, width, icon_w) = button_widths(ui, label, icon);
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 40.0), sense);
     let (base_bg, fg, stroke) = match kind {
@@ -900,13 +915,13 @@ pub fn m3_button(
         ButtonKind::Text => (Color32::TRANSPARENT, pal.primary, None),
         ButtonKind::Error => (pal.error_container, pal.on_error_container, None),
     };
-    let fg = if enabled { fg } else { Palette::alpha(fg, 100) };
+    let fg = if enabled { fg } else { Palette::mix(pal.surface, pal.on_surface, 0.55) };
     let hovered = enabled && response.hovered();
     let bg = if !enabled {
         if base_bg == Color32::TRANSPARENT {
             Color32::TRANSPARENT
         } else {
-            Palette::alpha(base_bg, 40)
+            Palette::mix(pal.surface, pal.on_surface, 0.10)
         }
     } else if hovered {
         match kind {
@@ -930,7 +945,6 @@ pub fn m3_button(
         let st = if enabled { st } else { Stroke::new(1.0, Palette::alpha(pal.outline, 90)) };
         ui.painter().rect_stroke(rect, rounding, st);
     }
-    let content_w = text_w + icon_w;
     let start_x = rect.center().x - content_w / 2.0;
     if let Some(ic) = icon {
         let ic_rect = Rect::from_center_size(

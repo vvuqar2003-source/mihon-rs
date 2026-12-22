@@ -183,7 +183,6 @@ fn english(key: &'static str) -> &'static str {
         "{} kaynaklarda arama" => "Search in {} sources",
         "Kaynaklar  •  {}" => "Sources  •  {}",
         "Kaynaklar  •  {}  •  {}" => "Sources  •  {}  •  {}",
-        "Rust • egui masaüstü portu  •  v0.1.0" => "Rust • egui desktop port  •  v0.1.0",
         "{} indirilen bölüm" => "{} downloaded chapters",
         "Bu manga için kaynak adresi yok." => "No source URL for this manga.",
         "'{source_label}' kaynağı yüklü değil; bölümler alınamıyor." => "Source '{source_label}' is not installed; chapters cannot be loaded.",

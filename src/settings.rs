@@ -3,9 +3,17 @@
 //! Stored as a small key=value file under `%LOCALAPPDATA%\mihon-rs\settings.tsv` so bindings and
 //! download settings survive restarts without touching the rest of the app data.
 
+use crate::saved_file;
 use eframe::egui::{InputState, Key};
-use std::fs;
 use std::path::PathBuf;
+
+pub(crate) fn pressed_once(input: &InputState, bound: Key) -> bool {
+    input.events.iter().any(|event| {
+        matches!(event, eframe::egui::Event::Key {
+            key, pressed: true, repeat: false, ..
+        } if *key == bound)
+    })
+}
 
 pub const DEFAULT_DOWNLOAD_CONNECTIONS: usize = 8;
 pub const MAX_DOWNLOAD_CONNECTIONS: usize = 16;
@@ -135,19 +143,7 @@ impl KeyBindings {
 
     /// True when the action key was pressed this frame (initial press, not key-repeat).
     pub fn any_pressed_once(&self, input: &InputState, action: BindAction) -> bool {
-        self.keys(action).any(|bound| {
-            input.events.iter().any(|event| {
-                matches!(
-                    event,
-                    eframe::egui::Event::Key {
-                        key,
-                        pressed: true,
-                        repeat: false,
-                        ..
-                    } if *key == bound
-                )
-            })
-        })
+        self.keys(action).any(|key| pressed_once(input, key))
     }
 
     /// Assigns `key` to `(action, slot)` and clears the same key from every other slot so one
@@ -466,20 +462,16 @@ impl AppSettings {
         let Some(path) = settings_path() else {
             return Self::default();
         };
-        match fs::read_to_string(path) {
-            Ok(text) => Self::from_text(&text),
-            Err(_) => Self::default(),
-        }
+        Self::from_text(&saved_file::read_lines(&path, |line| Some(line.to_owned())).join("\n"))
     }
 
     pub fn save(&self) {
         let Some(path) = settings_path() else {
             return;
         };
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+        if let Err(error) = saved_file::replace_unsynced(&path, self.to_text()) {
+            eprintln!("Cannot save {}: {error}", path.display());
         }
-        let _ = fs::write(path, self.to_text());
     }
 
     pub fn from_text(text: &str) -> Self {
