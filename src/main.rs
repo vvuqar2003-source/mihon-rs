@@ -39,10 +39,11 @@ SCRIPT EXTENSIONS (native, run on PC):
   mihon-rs ext scripts pages <id> <url>        List page image URLs of a chapter
 
 READER KEYS:
-  Left / Right / Space / PgUp / PgDn           Turn pages
-  P / N                                        Previous / next chapter
+  Space / PgDn / PgUp                          Turn pages
+  Left / Right                                 Previous / next chapter (can be changed)
   Home / End                                   First / last page
   F                                            Toggle fit width / fit height
+  F11                                          Toggle fullscreen (Esc leaves it)
 ";
 
 fn main() -> ExitCode {

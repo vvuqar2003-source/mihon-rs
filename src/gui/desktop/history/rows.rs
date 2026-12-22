@@ -148,7 +148,7 @@ pub(super) fn chapter_row(
         },
     );
     let shown = row.entry.page.saturating_add(1).min(row.entry.total);
-    let label = if finished && view == HistoryView::Finished {
+    let label = if finished && row.entry.total > 1 && view == HistoryView::Finished {
         crate::trf!("{} sayfa", "{} pages", row.entry.total)
     } else if finished {
         tr("Tamamlandı", "Finished").to_owned()

@@ -51,10 +51,10 @@ Edge, Chrome, Chromium or Brave must be installed (launched hidden/off-screen on
 - **Reading languages**, **custom download folder** with verified moves, and **Forget series** cleanup in Settings.
 - Android APK/JAR extensions via embedded Suwayomi/AndroidCompat bridge and bundled JRE (Windows and Linux).
 - Browse/search across sources, catalog install/update/remove, cached extension icons and cover fallbacks.
-- LTR, RTL and continuous Webtoon reader; zoom, fit width, keyboard shortcuts, reading progress.
+- LTR, RTL and continuous Webtoon reader; fullscreen (F11), zoom, fit width, keyboard shortcuts, reading progress.
 - **Page jump:** clicking the page counter in the Classic reader top bar or the Desktop page chip opens a page
-  picker (slider, page number field, First/Last/Go). Works in paged and Webtoon modes; Webtoon loads missing
-  pages up to the chosen page and scrolls to it.
+  picker (slider, page number field, First/Last/Go). Works in paged and Webtoon modes; Webtoon opens the
+  chosen page directly.
 - **In-app translation (Windows and Linux, downloaded chapters only):** embedded Rust translation core
   (`comic-translate-core`) with bundled ONNX detection/OCR/inpainting models; no separate translation
   app. Works on Windows (DirectML GPU with CPU fallback) and Linux (CPU ONNX Runtime), for CBZ chapters in
@@ -155,7 +155,7 @@ kurulu olmalıdır (gerektiğinde görünmez/ekran dışı açılır).
 - LTR, RTL ve kesintisiz Webtoon okuyucu; yakınlaştırma, genişliğe sığdırma, klavye kısayolları, okuma ilerlemesi.
 - **Sayfaya atlama:** Klasik okuyucu üst çubuğundaki sayfa sayacına veya Masaüstü sayfa rozetine tıklayınca
   kaydırıcı, sayfa numarası kutusu, İlk/Son ve Git düğmeleri olan sayfa seçici açılır. Sayfa ve Webtoon
-  modlarında çalışır; Webtoon'da hedefe kadarki eksik sayfalar yüklenip görünüm hedef sayfaya kaydırılır.
+  modlarında çalışır; Webtoon'da seçilen sayfa doğrudan açılır.
 - **Uygulama içi çeviri (Windows ve Linux, yalnızca indirilmiş bölümler):** gömülü Rust çeviri çekirdeği
   (`comic-translate-core`) ve paketlenmiş ONNX tespit/OCR/inpainting modelleri; ayrı çeviri uygulaması
   gerekmez. Windows'ta DirectML GPU (gerekirse CPU), Linux'ta CPU ONNX Runtime ile etkin indirme

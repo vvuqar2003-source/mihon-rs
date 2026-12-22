@@ -256,6 +256,7 @@ impl ReaderApp {
                                                 .map(|m| m.source_label.as_str())
                                         })
                                         .unwrap_or_default();
+                                    let source = display_source_label(source);
                                     covers.push((
                                         Rect::from_min_size(r.min + vec2(13., 9.), vec2(47., 66.)),
                                         first.title.to_owned(),
@@ -266,7 +267,7 @@ impl ReaderApp {
                                         p,
                                         r,
                                         &section,
-                                        source,
+                                        &source,
                                         now,
                                         state != Expansion::Closed,
                                     ) {
