@@ -30,8 +30,7 @@ extension workflow, written in Rust with egui/eframe.
 - Reader: left-to-right, right-to-left and continuous Webtoon modes, fit width/height, zoom,
   keyboard shortcuts, reading progress and completed-only markers.
 - **Page jump:** click the page counter in the reader top bar to open a page picker with slider,
-  numeric input, First/Last and Go buttons. Works in paged and Webtoon modes (Webtoon loads missing
-  pages up to the target and scrolls there).
+  numeric input, First/Last and Go buttons. Works in paged and Webtoon modes.
 - **On-device translation (Windows and Linux, downloaded chapters only):** OCR + translation +
   inpainting with the embedded `comic-translate-core` crate and bundled ONNX models; no separate
   translation app. Works on Windows (DirectML GPU with CPU fallback) and Linux (CPU ONNX Runtime);

@@ -549,7 +549,7 @@ impl ReaderApp {
                         &mut ui,
                         &p,
                         ButtonKind::Tonal,
-                        tr("Tekrar dene", "Retry"),
+                        tr("Yeniden dene", "Try again"),
                         Some(Icon::Refresh),
                         true,
                     )
@@ -644,9 +644,7 @@ impl ReaderApp {
             });
         }
         if retry {
-            self.page_error = None;
-            self.mangas[idx].chapters = None;
-            self.ensure_online_chapters(ctx, idx);
+            self.retry_chapters(ctx, idx);
         }
         self.finish_details(ctx, idx, actions);
     }

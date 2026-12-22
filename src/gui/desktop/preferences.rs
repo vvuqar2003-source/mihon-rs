@@ -343,7 +343,7 @@ impl ReaderApp {
                                     self.folder_controls(ui, p);
                                 }
                                 3 => self.shortcuts(ui, p, &mut draft),
-                                _ => self.local_files(ui, p),
+                                _ => self.local_files(ui, ctx, p),
                             }
                             ui.add_space(20.);
                         });
@@ -569,7 +569,7 @@ impl ReaderApp {
         });
     }
 
-    fn local_files(&mut self, ui: &mut Ui, p: &Palette) {
+    fn local_files(&mut self, ui: &mut Ui, ctx: &Context, p: &Palette) {
         section(ui, p, crate::i18n::t("Yerel kitaplık klasörü"));
         row(ui, p, &self.library.display().to_string(), |ui| {
             if m3_button(
@@ -582,7 +582,7 @@ impl ReaderApp {
             )
             .clicked()
             {
-                self.reload_library()
+                self.reload_library(ctx)
             }
         });
         if let Some(message) = &self.library_error {
@@ -663,7 +663,7 @@ impl ReaderApp {
             });
         }
         if let Some(index) = remove {
-            self.remove_local_source(index)
+            self.remove_local_source(ctx, index)
         }
     }
 }

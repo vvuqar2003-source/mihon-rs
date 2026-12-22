@@ -284,7 +284,7 @@ impl ReaderApp {
                 self.navigate(ctx, Tab::More, MorePage::Settings, None);
             }
             if self.grid_controls(ui, p) {
-                self.reload_library();
+                self.reload_library(ctx);
                 self.refresh_apk_sources(ctx);
             }
         });

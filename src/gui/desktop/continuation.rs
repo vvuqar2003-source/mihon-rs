@@ -323,7 +323,7 @@ impl ReaderApp {
         let at = |y| pos2(left, r.top() + y);
         let room = r.right() - left - 20.;
         let age = format_ago(now_ms(), entry.at);
-        let source = manga.source_label.split(" [").next().unwrap_or_default();
+        let source = display_source_label(manga.source_label.split(" [").next().unwrap_or_default());
         let meta = if source.is_empty() || (multi && room < 420.) {
             age
         } else {
