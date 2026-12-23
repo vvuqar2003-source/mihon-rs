@@ -1,4 +1,4 @@
-//! Interactive captcha overlay drawn inside the mihon-rs window.
+//! Interactive captcha overlay drawn inside the mikeyomi window.
 //!
 //! While an extension's WebView captcha dialog is shown (e.g. Cloudflare Turnstile asking for a
 //! click), the embedded Suwayomi worker starts its offscreen CEF WebView and connects to the
@@ -55,7 +55,7 @@ pub fn start(ctx: egui::Context) -> CaptchaUi {
     let listener = match TcpListener::bind("127.0.0.1:0") {
         Ok(listener) => listener,
         Err(error) => {
-            eprintln!("[mihon-rs] captcha overlay disabled: cannot bind localhost socket: {error}");
+            eprintln!("[mikeyomi] captcha overlay disabled: cannot bind localhost socket: {error}");
             return CaptchaUi {
                 shared,
                 texture: None,
@@ -189,7 +189,7 @@ impl CaptchaUi {
             }
         }
 
-        let pal = Palette::mihon_dark();
+        let pal = Palette::mikeyomi_dark();
         let screen = ctx.screen_rect();
         egui::Area::new(egui::Id::new("captcha-backdrop"))
             .order(egui::Order::Foreground)

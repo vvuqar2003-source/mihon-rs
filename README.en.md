@@ -1,12 +1,12 @@
-# mihon-rs — English README
+# Mikeyomi — English README
 
-A native Windows and Linux desktop port of Mihon's local library, chapter recognition, reader and Android
-extension workflow, written in Rust with egui/eframe.
+A native Windows and Linux desktop manga library, chapter recognizer, reader and Android extension
+app, written in Rust with egui/eframe.
 
 ## Features
 
 - Local manga library: image folders, **CBZ/ZIP, CBR/RAR, CB7/7Z, CBT/TAR, EPUB** and single image
-  files with Mihon chapter recognition. Open files/folders from the Library toolbar or the built-in
+  files with smart chapter recognition. Open files/folders from the Library toolbar or the built-in
   file/folder picker, drag and drop them onto the window, or pass paths on the command line.
   Added sources are persisted and covers are extracted automatically from the archive's first page.
 - Online sources through Android APK/JAR extensions via an embedded Suwayomi/AndroidCompat Java
@@ -36,8 +36,8 @@ extension workflow, written in Rust with egui/eframe.
   inpainting with the embedded `comic-translate-core` crate and bundled ONNX models; no separate
   translation app. Works on Windows (DirectML GPU with CPU fallback) and Linux (CPU ONNX Runtime);
   models are bundled in both release archives. Works for CBZ chapters in the active downloads folder
-  (Windows default `%LOCALAPPDATA%\mihon-rs\downloads`, Linux default
-  `~/.local/share/mihon-rs/downloads`; customizable in **Settings → Downloads**).
+  (Windows default `%LOCALAPPDATA%\mikeyomi\downloads`, Linux default
+  `~/.local/share/mikeyomi/downloads`; customizable in **Settings → Downloads**).
   - Translate button in the reader header (Classic and Desktop; paged + Webtoon) and batch
     translation from the chapter list of downloaded chapters without opening the reader. Circular
     progress ring shows percentage; rows and the reader header show `translated / total` and
@@ -74,16 +74,16 @@ extension workflow, written in Rust with egui/eframe.
 ## Install (release archive)
 
 **Windows x64**
-1. Download `mihon-rs-windows-x64-<version>.zip` from GitHub Releases.
-2. Extract the **whole** archive to a folder (keep `mihon-rs.exe`, `bridge/`, `models/`, the DLLs
+1. Download `mikeyomi-windows-x64-<version>.zip` from GitHub Releases.
+2. Extract the **whole** archive to a folder (keep `mikeyomi.exe`, `bridge/`, `models/`, the DLLs
    next to the exe and `library/` together).
-3. Run `run.cmd` (or `mihon-rs.exe`).
+3. Run `run.cmd` (or `mikeyomi.exe`).
 4. If Windows SmartScreen warns about the unsigned executable, choose **More info → Run anyway**.
 
 **Linux x64**
-1. Download `mihon-rs-linux-x64-<version>.tar.gz` from GitHub Releases.
-2. Extract it (keep `models/` next to `mihon-rs`) and run
-   `chmod +x run.sh mihon-rs bridge/jre/bin/java && ./run.sh`.
+1. Download `mikeyomi-linux-x64-<version>.tar.gz` from GitHub Releases.
+2. Extract it (keep `models/` next to `mikeyomi`) and run
+   `chmod +x run.sh mikeyomi bridge/jre/bin/java && ./run.sh`.
 
 Both platforms start with an empty library and empty extension catalog.
 
@@ -97,7 +97,7 @@ Both platforms start with an empty library and empty extension catalog.
 
 ### Local library
 
-Pass a folder to the executable, for example `mihon-rs.exe "D:\Manga"`, or put manga folders inside
+Pass a folder to the executable, for example `mikeyomi.exe "D:\Manga"`, or put manga folders inside
 the bundled `library` folder next to `run.cmd`:
 
 ```text
@@ -109,10 +109,10 @@ library/
 
 ### Data location
 
-User data is stored in `%LOCALAPPDATA%\mihon-rs` on Windows and in `~/.local/share/mihon-rs` (or
-`$XDG_DATA_HOME/mihon-rs`) on Linux: settings, library records, progress, icons and cached
+User data is stored in `%LOCALAPPDATA%\mikeyomi` on Windows and in `~/.local/share/mikeyomi` (or
+`$XDG_DATA_HOME/mikeyomi`) on Linux: settings, library records, progress, icons and cached
 thumbnails. Downloaded chapters are stored in the active downloads folder (Windows default
-`%LOCALAPPDATA%\mihon-rs\downloads`, Linux default `~/.local/share/mihon-rs/downloads`; changeable in
+`%LOCALAPPDATA%\mikeyomi\downloads`, Linux default `~/.local/share/mikeyomi/downloads`; changeable in
 Settings → Downloads). Translation caches live under `<data folder>/translations/v1/`. Delete the user
 data folder to reset the app. Never publish this folder.
 
@@ -160,7 +160,6 @@ powershell -ExecutionPolicy Bypass -File .\package_release.ps1 -Version 0.3.1
 ## License and third-party notices
 
 - Project code: Apache License 2.0 (`LICENSE`).
-- Mihon / Tachiyomi, Suwayomi-Server / AndroidCompat (MPL 2.0), bundled Java runtimes (GPLv2 with
-  Classpath Exception) and Rust crates: see `THIRD_PARTY_NOTICES.md`.
+- Third-party components and upstream attribution: see `THIRD_PARTY_NOTICES.md`.
 
 No third-party manga extensions or user data are included in the source repository or release archives.

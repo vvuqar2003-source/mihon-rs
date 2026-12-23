@@ -8,7 +8,7 @@ import android.view.Window;
  * Working stand-in for Android's Activity (the android-jar stub throws "Stub!"). TachiyomiX's
  * WebView captcha overlay asks the ActivityTracker for the current foreground Activity when
  * Turnstile needs user interaction; SuwayomiMain registers this Activity with the Application's
- * lifecycle callbacks when a captcha UI client (the mihon-rs window) is connected.
+ * lifecycle callbacks when a captcha UI client (the mikeyomi window) is connected.
  */
 public class Activity extends ContextWrapper {
     /** The embedded runtime's Application/Context instance (set by SuwayomiMain). */

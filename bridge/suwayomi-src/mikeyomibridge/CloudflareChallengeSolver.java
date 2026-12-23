@@ -1,4 +1,4 @@
-package mihonbridge;
+package mikeyomibridge;
 
 import com.sun.jna.platform.win32.User32;
 import com.sun.jna.ptr.IntByReference;
@@ -315,7 +315,7 @@ public final class CloudflareChallengeSolver {
                 throw new IOException("no Chromium-based browser found");
             }
             System.err.println("[cloudflare] launching hidden browser: " + browser);
-            profileDir = Files.createTempDirectory("mihon-cf-browser-").toFile();
+            profileDir = Files.createTempDirectory("mikeyomi-cf-browser-").toFile();
             int debugPort;
             try (java.net.ServerSocket probe = new java.net.ServerSocket(0)) {
                 debugPort = probe.getLocalPort();
@@ -354,7 +354,7 @@ public final class CloudflareChallengeSolver {
         }
 
         private static String findBrowser() {
-            String override = System.getenv("MIHON_CAPTCHA_BROWSER");
+            String override = System.getenv("MIKEYOMI_CAPTCHA_BROWSER");
             if (override != null && new File(override).isFile()) {
                 return override;
             }
@@ -407,7 +407,7 @@ public final class CloudflareChallengeSolver {
                         return;
                     }
                 }
-            }, "mihon-cf-window");
+            }, "mikeyomi-cf-window");
             thread.setDaemon(true);
             thread.start();
         }

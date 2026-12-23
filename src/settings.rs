@@ -1,6 +1,6 @@
 //! Persisted app settings: segmented download configuration and reader key bindings.
 //!
-//! Stored as a small key=value file under `%LOCALAPPDATA%\mihon-rs\settings.tsv` so bindings and
+//! Stored as a small key=value file under `%LOCALAPPDATA%\mikeyomi\settings.tsv` so bindings and
 //! download settings survive restarts without touching the rest of the app data.
 
 use eframe::egui::{InputState, Key};
@@ -394,7 +394,7 @@ pub struct AppSettings {
     pub reading_languages: Option<Vec<String>>,
     /// Dark theme on/off (default dark).
     pub dark_theme: bool,
-    /// Accent color (default Mihon blue).
+    /// Accent color (default Mikeyomi blue).
     pub accent: AccentColor,
     /// Use pure black surfaces in dark mode (OLED screens).
     pub oled_black: bool,

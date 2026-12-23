@@ -9,7 +9,7 @@ import kotlin.jvm.functions.Function1;
  * extension's class is routed to this one by ExtensionClassLoader when its API matches). The
  * original creates an Android Dialog/Window and reparents the WebView, which relies on Android UI
  * methods that are non-functional stubs in the embedded Suwayomi runtime. This version turns the
- * "show" callback into the captcha overlay stream of the mihon-rs window; "hide" closes it.
+ * "show" callback into the captcha overlay stream of the mikeyomi window; "hide" closes it.
  */
 public final class a {
     private final WebView webView;
@@ -26,7 +26,7 @@ public final class a {
         // The lightweight WebView provider starts the solver directly when the captcha HTML is
         // loaded (no JavaScript 'show' event), so register the cancel hook right away.
         if (c != null) {
-            mihonbridge.CaptchaOverlay.setCancelHook(() -> {
+            mikeyomibridge.CaptchaOverlay.setCancelHook(() -> {
                 try {
                     c.invoke();
                 } catch (Throwable ignored) {
@@ -46,8 +46,8 @@ public final class a {
         if (controller == null) {
             return;
         }
-        if (!mihonbridge.CaptchaOverlay.enabled()) {
-            // No mihon-rs window to show the challenge in: report the same way TachiyomiX does when
+        if (!mikeyomibridge.CaptchaOverlay.enabled()) {
+            // No mikeyomi window to show the challenge in: report the same way TachiyomiX does when
             // no foreground Activity exists, so headless/CLI runs fail fast instead of timing out.
             if (controller.onNeedsForeground != null) {
                 controller.onNeedsForeground.invoke();
@@ -70,12 +70,12 @@ public final class a {
             return;
         }
         shown = true;
-        mihonbridge.CaptchaOverlay.setCancelHook(() -> {
+        mikeyomibridge.CaptchaOverlay.setCancelHook(() -> {
             if (onCancel != null) {
                 onCancel.invoke();
             }
         });
-        mihonbridge.CaptchaOverlay.show();
+        mikeyomibridge.CaptchaOverlay.show();
     }
 
     private synchronized void hideOverlay() {
@@ -83,7 +83,7 @@ public final class a {
             return;
         }
         shown = false;
-        mihonbridge.CaptchaOverlay.clearCancelHook();
-        mihonbridge.CaptchaOverlay.hide();
+        mikeyomibridge.CaptchaOverlay.clearCancelHook();
+        mikeyomibridge.CaptchaOverlay.hide();
     }
 }

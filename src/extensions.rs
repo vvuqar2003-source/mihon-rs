@@ -1,7 +1,7 @@
-//! Rust port of Mihon's extension repository and extension catalog layer:
+//! Rust port of Mikeyomi's extension repository and extension catalog layer:
 //! `ExtensionStoreService.kt`, `NetworkExtensionStore.kt`, `NetworkLegacyExtension.kt`,
 //! `NetworkLegacyExtensionRepo.kt` and the persistence parts of `ExtensionStoreRepositoryImpl.kt`.
-//! Adapted from https://github.com/mihonapp/mihon (Apache-2.0).
+//! Adapted from @@UPSTREAM_MIKEYOMI_URL@@ (Apache-2.0).
 
 use serde_json::Value;
 use std::fs;
@@ -166,7 +166,7 @@ pub(crate) fn agent() -> Result<ureq::Agent, String> {
                 .timeout(Duration::from_secs(120))
                 .max_idle_connections(40)
                 .max_idle_connections_per_host(16)
-                .user_agent(concat!("mihon-rs/", env!("CARGO_PKG_VERSION")))
+                .user_agent(concat!("mikeyomi/", env!("CARGO_PKG_VERSION")))
                 .build())
         })
         .clone()

@@ -1,4 +1,4 @@
-package mihonbridge;
+package mikeyomibridge;
 
 import android.graphics.Bitmap;
 import android.graphics.Picture;
@@ -29,7 +29,7 @@ import java.util.Map;
 /**
  * Lightweight in-process replacement for Suwayomi's offscreen CEF WebViewProvider.
  *
- * <p>mihon-rs only uses extension WebViews for Cloudflare Turnstile captcha dialogs: TachiyomiX's
+ * <p>mikeyomi only uses extension WebViews for Cloudflare Turnstile captcha dialogs: TachiyomiX's
  * captcha helper builds a small HTML page, registers a {@code turnstileBridge} JavaScript
  * interface, loads the page and waits for that interface to receive {@code token:...}/{@code
  * error:...}. Spawning Chromium Embedded Framework for that costs 80-130 MB of helper processes

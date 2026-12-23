@@ -1,42 +1,42 @@
-use mihon_rs::chapter_recognition::{parse_chapter_numbers, ChapterInput};
-use mihon_rs::extensions::{self, AvailableExtension, ExtensionStore};
-use mihon_rs::local;
+use mikeyomi::chapter_recognition::{parse_chapter_numbers, ChapterInput};
+use mikeyomi::extensions::{self, AvailableExtension, ExtensionStore};
+use mikeyomi::local;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-mihon-rs — desktop manga reader (port of Mihon's local reader core)
+mikeyomi — desktop manga reader
 
 USAGE:
-  mihon-rs [LIBRARY_DIR]                       Open the desktop window (default library dir: library)
-  mihon-rs open [LIBRARY_DIR] [PATH...]        Same as above; extra CBZ/CBR/CB7/CBT/EPUB/image files or
+  mikeyomi [LIBRARY_DIR]                       Open the desktop window (default library dir: library)
+  mikeyomi open [LIBRARY_DIR] [PATH...]        Same as above; extra CBZ/CBR/CB7/CBT/EPUB/image files or
                                                folders are added to local sources (or pass a file directly)
-  mihon-rs library <LIBRARY_DIR>               List local manga and chapter counts
-  mihon-rs chapters <MANGA_DIR|FILE>           List chapters with recognized volume/number
-  mihon-rs pages <CHAPTER_PATH>                List the pages of a folder, .cbz/.cbr/.cb7/.cbt/.zip/.rar/.7z/.tar/.epub
-  mihon-rs export <CHAPTER_PATH> <OUT_DIR>     Extract a chapter's pages to a folder
-  mihon-rs identify <MANGA_TITLE> <NAME>...    Recognize volume/chapter numbers for chapter names
+  mikeyomi library <LIBRARY_DIR>               List local manga and chapter counts
+  mikeyomi chapters <MANGA_DIR|FILE>           List chapters with recognized volume/number
+  mikeyomi pages <CHAPTER_PATH>                List the pages of a folder, .cbz/.cbr/.cb7/.cbt/.zip/.rar/.7z/.tar/.epub
+  mikeyomi export <CHAPTER_PATH> <OUT_DIR>     Extract a chapter's pages to a folder
+  mikeyomi identify <MANGA_TITLE> <NAME>...    Recognize volume/chapter numbers for chapter names
                                                (names from most to least recent)
-  mihon-rs missing <NUMBER>...                 Count missing whole chapters
+  mikeyomi missing <NUMBER>...                 Count missing whole chapters
 
 EXTENSIONS:
-  mihon-rs ext repo list                       List configured extension repositories
-  mihon-rs ext repo add <URL>                  Add a repository (index.json / index.min.json / index.pb)
-  mihon-rs ext repo remove <URL>               Remove a repository
-  mihon-rs ext list [--nsfw] [FILTER]          Fetch repositories and list available extensions
-  mihon-rs ext installed                       List installed extension APKs
-  mihon-rs ext install <PKG>                   Download an extension APK from the configured repos
-  mihon-rs ext uninstall <PKG>                 Remove an installed extension
+  mikeyomi ext repo list                       List configured extension repositories
+  mikeyomi ext repo add <URL>                  Add a repository (index.json / index.min.json / index.pb)
+  mikeyomi ext repo remove <URL>               Remove a repository
+  mikeyomi ext list [--nsfw] [FILTER]          Fetch repositories and list available extensions
+  mikeyomi ext installed                       List installed extension APKs
+  mikeyomi ext install <PKG>                   Download an extension APK from the configured repos
+  mikeyomi ext uninstall <PKG>                 Remove an installed extension
 
 SCRIPT EXTENSIONS (native, run on PC):
-  mihon-rs ext scripts list                    List installed script extensions
-  mihon-rs ext scripts new <id> <name> <url>   Create a script extension scaffold to edit
-  mihon-rs ext scripts install <dir|zip|url>   Install a script extension
-  mihon-rs ext scripts remove <id>             Remove a script extension
-  mihon-rs ext scripts search <id> <query>     Search manga with a script extension
-  mihon-rs ext scripts chapters <id> <url>     List chapters of a manga
-  mihon-rs ext scripts pages <id> <url>        List page image URLs of a chapter
+  mikeyomi ext scripts list                    List installed script extensions
+  mikeyomi ext scripts new <id> <name> <url>   Create a script extension scaffold to edit
+  mikeyomi ext scripts install <dir|zip|url>   Install a script extension
+  mikeyomi ext scripts remove <id>             Remove a script extension
+  mikeyomi ext scripts search <id> <query>     Search manga with a script extension
+  mikeyomi ext scripts chapters <id> <url>     List chapters of a manga
+  mikeyomi ext scripts pages <id> <url>        List page image URLs of a chapter
 
 READER KEYS:
   Left / Right / Space / PgUp / PgDn           Turn pages
@@ -82,7 +82,7 @@ fn finish(result: Result<(), String>) -> ExitCode {
 fn cmd_open(args: &[String]) -> Result<(), String> {
     let mut default_library = PathBuf::from("library");
     if !default_library.is_dir() {
-        // Double-clicking target/<profile>/mihon-rs.exe runs with that folder as the
+        // Double-clicking target/<profile>/mikeyomi.exe runs with that folder as the
         // working directory, so resolve the repo-root `library` folder next to it.
         if let Ok(exe) = std::env::current_exe() {
             let in_target_profile = exe
@@ -136,7 +136,7 @@ fn cmd_open(args: &[String]) -> Result<(), String> {
         }
     }
     local::scan_library(&library).map_err(|e| format!("cannot read library: {e}"))?;
-    mihon_rs::gui::run_with_local(library, extra)
+    mikeyomi::gui::run_with_local(library, extra)
 }
 
 fn cmd_library(args: &[String]) -> Result<(), String> {
@@ -227,7 +227,7 @@ fn cmd_missing(args: &[String]) -> Result<(), String> {
         .collect::<Result<_, _>>()?;
     println!(
         "{}",
-        mihon_rs::chapter_recognition::missing_chapters_count(&numbers)
+        mikeyomi::chapter_recognition::missing_chapters_count(&numbers)
     );
     Ok(())
 }
@@ -241,7 +241,7 @@ fn cmd_ext(args: &[String]) -> Result<(), String> {
         Some("installed") => cmd_ext_installed(),
         Some("scripts") | Some("script") => cmd_ext_scripts(&args[1..]),
         Some("apk") => cmd_ext_apk(&args[1..]),
-        _ => Err("usage: mihon-rs ext <repo add URL | repo list | repo remove URL | list [--nsfw] [FILTER] | installed | install PKG | uninstall PKG>".to_string()),
+        _ => Err("usage: mikeyomi ext <repo add URL | repo list | repo remove URL | list [--nsfw] [FILTER] | installed | install PKG | uninstall PKG>".to_string()),
     }
 }
 
@@ -250,7 +250,7 @@ fn cmd_ext_repo(args: &[String]) -> Result<(), String> {
         Some("list") | None => {
             let repos = extensions::load_repos();
             if repos.is_empty() {
-                println!("(no repositories; add one with: mihon-rs ext repo add <URL>)");
+                println!("(no repositories; add one with: mikeyomi ext repo add <URL>)");
             }
             for repo in repos {
                 println!(
@@ -264,7 +264,7 @@ fn cmd_ext_repo(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some("add") => {
-            let raw = args.get(1).ok_or("usage: mihon-rs ext repo add <URL>")?;
+            let raw = args.get(1).ok_or("usage: mikeyomi ext repo add <URL>")?;
             let store = extensions::fetch_store(raw)?;
             let mut repos = extensions::load_repos();
             match repos
@@ -283,7 +283,7 @@ fn cmd_ext_repo(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some("remove") => {
-            let raw = args.get(1).ok_or("usage: mihon-rs ext repo remove <URL>")?;
+            let raw = args.get(1).ok_or("usage: mikeyomi ext repo remove <URL>")?;
             let normalized = extensions::normalize_repo_url(raw);
             let mut repos = extensions::load_repos();
             let before = repos.len();
@@ -323,7 +323,7 @@ fn cmd_ext_list(args: &[String]) -> Result<(), String> {
     let repos = extensions::load_repos();
     if repos.is_empty() {
         return Err(
-            "no repositories configured; add one with: mihon-rs ext repo add <URL>".to_string(),
+            "no repositories configured; add one with: mikeyomi ext repo add <URL>".to_string(),
         );
     }
     let catalogs = fetch_all_catalogs(&repos);
@@ -394,11 +394,11 @@ fn truncate(value: &str, max_chars: usize) -> String {
 }
 
 fn cmd_ext_install(pkg: Option<&String>) -> Result<(), String> {
-    let pkg = pkg.ok_or("usage: mihon-rs ext install <PKG>")?;
+    let pkg = pkg.ok_or("usage: mikeyomi ext install <PKG>")?;
     let repos = extensions::load_repos();
     if repos.is_empty() {
         return Err(
-            "no repositories configured; add one with: mihon-rs ext repo add <URL>".to_string(),
+            "no repositories configured; add one with: mikeyomi ext repo add <URL>".to_string(),
         );
     }
     let catalogs = fetch_all_catalogs(&repos);
@@ -427,7 +427,7 @@ fn cmd_ext_install(pkg: Option<&String>) -> Result<(), String> {
 }
 
 fn cmd_ext_uninstall(pkg: Option<&String>) -> Result<(), String> {
-    let pkg = pkg.ok_or("usage: mihon-rs ext uninstall <PKG>")?;
+    let pkg = pkg.ok_or("usage: mikeyomi ext uninstall <PKG>")?;
     extensions::uninstall_extension(pkg)?;
     println!("Removed {pkg}");
     Ok(())
@@ -453,10 +453,10 @@ fn cmd_ext_installed() -> Result<(), String> {
 fn cmd_ext_scripts(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("list") | None => {
-            let scripts = mihon_rs::script::load_script_extensions();
+            let scripts = mikeyomi::script::load_script_extensions();
             if scripts.is_empty() {
                 println!(
-                    "(no script extensions; create one with: mihon-rs ext scripts new <id> <name> <base_url>)"
+                    "(no script extensions; create one with: mikeyomi ext scripts new <id> <name> <base_url>)"
                 );
             }
             for ext in scripts {
@@ -474,8 +474,8 @@ fn cmd_ext_scripts(args: &[String]) -> Result<(), String> {
         Some("install") => {
             let input = args
                 .get(1)
-                .ok_or("usage: mihon-rs ext scripts install <folder|zip|url>")?;
-            let ext = mihon_rs::script::install_script(input)?;
+                .ok_or("usage: mikeyomi ext scripts install <folder|zip|url>")?;
+            let ext = mikeyomi::script::install_script(input)?;
             println!(
                 "Installed script extension '{}' ({}) v{} -> {}",
                 ext.manifest.name,
@@ -488,20 +488,20 @@ fn cmd_ext_scripts(args: &[String]) -> Result<(), String> {
         Some("remove") | Some("uninstall") => {
             let id = args
                 .get(1)
-                .ok_or("usage: mihon-rs ext scripts remove <id>")?;
-            mihon_rs::script::remove_script(id)?;
+                .ok_or("usage: mikeyomi ext scripts remove <id>")?;
+            mikeyomi::script::remove_script(id)?;
             println!("Removed script extension {id}");
             Ok(())
         }
         Some("new") => {
             let id = args
                 .get(1)
-                .ok_or("usage: mihon-rs ext scripts new <id> <name> <base_url>")?;
+                .ok_or("usage: mikeyomi ext scripts new <id> <name> <base_url>")?;
             let name = args.get(2).ok_or("missing <name>")?;
             let base = args.get(3).map(String::as_str).unwrap_or("");
-            let ext = mihon_rs::script::new_script(id, name, base)?;
+            let ext = mikeyomi::script::new_script(id, name, base)?;
             println!(
-                "Created script scaffold at {}\nEdit main.rhai, then test with: mihon-rs ext scripts search {id} <query>",
+                "Created script scaffold at {}\nEdit main.rhai, then test with: mikeyomi ext scripts search {id} <query>",
                 ext.dir.display()
             );
             Ok(())
@@ -510,9 +510,9 @@ fn cmd_ext_scripts(args: &[String]) -> Result<(), String> {
             let (ext, rest) = find_script_arg(args)?;
             let query = rest.join(" ");
             if query.trim().is_empty() {
-                return Err("usage: mihon-rs ext scripts search <id> <query>".to_string());
+                return Err("usage: mikeyomi ext scripts search <id> <query>".to_string());
             }
-            let results = mihon_rs::script::script_search(&ext, &query)?;
+            let results = mikeyomi::script::script_search(&ext, &query)?;
             if results.is_empty() {
                 println!("(no results)");
             }
@@ -531,8 +531,8 @@ fn cmd_ext_scripts(args: &[String]) -> Result<(), String> {
             let (ext, rest) = find_script_arg(args)?;
             let url = rest
                 .first()
-                .ok_or("usage: mihon-rs ext scripts chapters <id> <manga_url>")?;
-            let chapters = mihon_rs::script::script_chapters(&ext, url)?;
+                .ok_or("usage: mikeyomi ext scripts chapters <id> <manga_url>")?;
+            let chapters = mikeyomi::script::script_chapters(&ext, url)?;
             if chapters.is_empty() {
                 println!("(no chapters)");
             }
@@ -545,8 +545,8 @@ fn cmd_ext_scripts(args: &[String]) -> Result<(), String> {
             let (ext, rest) = find_script_arg(args)?;
             let url = rest
                 .first()
-                .ok_or("usage: mihon-rs ext scripts pages <id> <chapter_url>")?;
-            let pages = mihon_rs::script::script_pages(&ext, url)?;
+                .ok_or("usage: mikeyomi ext scripts pages <id> <chapter_url>")?;
+            let pages = mikeyomi::script::script_pages(&ext, url)?;
             if pages.is_empty() {
                 println!("(no pages)");
             }
@@ -565,11 +565,11 @@ fn resolve_apk_jar(arg: Option<&String>) -> Result<std::path::PathBuf, String> {
     if path.is_file() {
         return Ok(path);
     }
-    if let Some(entry) = mihon_rs::extensions::load_installed()
+    if let Some(entry) = mikeyomi::extensions::load_installed()
         .into_iter()
         .find(|entry| entry.pkg_name == *value || entry.name.eq_ignore_ascii_case(value))
     {
-        let jar = mihon_rs::extensions::installed_jar_path(&entry);
+        let jar = mikeyomi::extensions::installed_jar_path(&entry);
         if jar.is_file() {
             return Ok(jar);
         }
@@ -587,7 +587,7 @@ fn cmd_ext_apk(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("list") => {
             let jar = resolve_apk_jar(args.get(1))?;
-            for source in mihon_rs::apk_bridge::list_sources(&jar)? {
+            for source in mikeyomi::apk_bridge::list_sources(&jar)? {
                 println!(
                     "{:>3}. {:<24} {:<6} {:<40} {}",
                     source.index, source.name, source.lang, source.base_url, source.id
@@ -599,14 +599,14 @@ fn cmd_ext_apk(args: &[String]) -> Result<(), String> {
             let jar = resolve_apk_jar(args.get(1))?;
             let index: usize = args
                 .get(2)
-                .ok_or("usage: mihon-rs ext apk search <jar|pkg> <sourceIndex> <query>")?
+                .ok_or("usage: mikeyomi ext apk search <jar|pkg> <sourceIndex> <query>")?
                 .parse()
                 .map_err(|_| "source index must be a number")?;
             let query = args[3..].join(" ");
             if query.trim().is_empty() {
                 return Err("missing search query".to_string());
             }
-            for (i, result) in mihon_rs::apk_bridge::search(&jar, index, &query)?
+            for (i, result) in mikeyomi::apk_bridge::search(&jar, index, &query)?
                 .iter()
                 .enumerate()
             {
@@ -625,13 +625,13 @@ fn cmd_ext_apk(args: &[String]) -> Result<(), String> {
             let index: usize = args
                 .get(2)
                 .ok_or(
-                    "usage: mihon-rs ext apk chapters <jar|pkg> <sourceIndex> <mangaUrl> [title]",
+                    "usage: mikeyomi ext apk chapters <jar|pkg> <sourceIndex> <mangaUrl> [title]",
                 )?
                 .parse()
                 .map_err(|_| "source index must be a number")?;
             let manga_url = args.get(3).ok_or("missing manga url")?;
             let title = args.get(4).map(String::as_str).unwrap_or("");
-            let result = mihon_rs::apk_bridge::chapters(&jar, index, manga_url, title)?;
+            let result = mikeyomi::apk_bridge::chapters(&jar, index, manga_url, title)?;
             println!(
                 "manga: {} | author: {} | chapters: {}",
                 result.manga.title,
@@ -647,12 +647,12 @@ fn cmd_ext_apk(args: &[String]) -> Result<(), String> {
             let jar = resolve_apk_jar(args.get(1))?;
             let index: usize = args
                 .get(2)
-                .ok_or("usage: mihon-rs ext apk pages <jar|pkg> <sourceIndex> <chapterUrl> [name]")?
+                .ok_or("usage: mikeyomi ext apk pages <jar|pkg> <sourceIndex> <chapterUrl> [name]")?
                 .parse()
                 .map_err(|_| "source index must be a number")?;
             let chapter_url = args.get(3).ok_or("missing chapter url")?;
             let name = args.get(4).map(String::as_str).unwrap_or("");
-            for (i, page) in mihon_rs::apk_bridge::pages(&jar, index, chapter_url, name, "")?
+            for (i, page) in mikeyomi::apk_bridge::pages(&jar, index, chapter_url, name, "")?
                 .iter()
                 .enumerate()
             {
@@ -665,7 +665,7 @@ fn cmd_ext_apk(args: &[String]) -> Result<(), String> {
             let index: usize = args
                 .get(2)
                 .ok_or(
-                    "usage: mihon-rs ext apk image <jar|pkg> <sourceIndex> <chapterUrl> <chapterName> <pageNumber> <outFile>",
+                    "usage: mikeyomi ext apk image <jar|pkg> <sourceIndex> <chapterUrl> <chapterName> <pageNumber> <outFile>",
                 )?
                 .parse()
                 .map_err(|_| "source index must be a number")?;
@@ -680,7 +680,7 @@ fn cmd_ext_apk(args: &[String]) -> Result<(), String> {
             if page_number == 0 {
                 return Err("page number is 1-based".to_string());
             }
-            let image = mihon_rs::apk_bridge::fetch_image(
+            let image = mikeyomi::apk_bridge::fetch_image(
                 &jar,
                 index,
                 chapter_url,
@@ -697,15 +697,15 @@ fn cmd_ext_apk(args: &[String]) -> Result<(), String> {
             );
             Ok(())
         }
-        _ => Err("usage: mihon-rs ext apk <list|search|chapters|pages|image> <jar|pkg> ...".to_string()),
+        _ => Err("usage: mikeyomi ext apk <list|search|chapters|pages|image> <jar|pkg> ...".to_string()),
     }
 }
 
 fn find_script_arg(
     args: &[String],
-) -> Result<(mihon_rs::script::ScriptExtension, Vec<String>), String> {
+) -> Result<(mikeyomi::script::ScriptExtension, Vec<String>), String> {
     let id = args.get(1).ok_or("missing script extension id")?;
-    let ext = mihon_rs::script::load_script_extensions()
+    let ext = mikeyomi::script::load_script_extensions()
         .into_iter()
         .find(|ext| &ext.manifest.id == id)
         .ok_or_else(|| format!("script extension not found: {id}"))?;

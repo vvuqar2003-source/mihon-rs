@@ -1967,7 +1967,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "mihon-rs"
+name = "mikeyomi"
 version = "0.3.1"
 dependencies = [
  "chrono",

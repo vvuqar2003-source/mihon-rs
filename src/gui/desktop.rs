@@ -415,7 +415,7 @@ impl ReaderApp {
                     ui.painter().text(
                         r.left_center() + vec2(62., -9.),
                         Align2::LEFT_CENTER,
-                        "Mihon",
+                        "Mikeyomi",
                         font_bold(21.),
                         p.on_surface,
                     );

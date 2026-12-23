@@ -1,6 +1,6 @@
-//! Port of Mihon's local source reading pieces: `LocalSource` library/chapter listing,
+//! Port of Mikeyomi's local source reading pieces: `LocalSource` library/chapter listing,
 //! `Format`/`Archive` detection, `DirectoryPageLoader`/`ArchivePageLoader` page listing and
-//! `ImageUtil.isImage`. Adapted from https://github.com/mihonapp/mihon (Apache-2.0).
+//! `ImageUtil.isImage`. Adapted from @@UPSTREAM_MIKEYOMI_URL@@ (Apache-2.0).
 //!
 //! Supported local chapters: folders of images, ZIP/CBZ (and ZIP-based EPUB), TAR/CBT, RAR/CBR,
 //! 7z/CB7 and single image files (as standalone manga or one-page chapters).
@@ -386,7 +386,7 @@ fn scan_library_container(
 
 /// Discovers local manga in the built-in library folder plus user-added files/folders.
 ///
-/// * Folders directly under the library folder are manga (existing Mihon layout).
+/// * Folders directly under the library folder are manga (existing Mikeyomi layout).
 /// * Standalone archive/EPUB/image files directly under the library folder are one-chapter manga.
 /// * An extra folder is either a single manga folder or a folder containing several manga.
 /// * An extra archive/EPUB/image file is a standalone manga.
@@ -1150,7 +1150,7 @@ pub fn read_page(chapter_path: &Path, page: &str) -> Result<Vec<u8>, String> {
                 Err(format!("cannot find page {page}"))
             }
         }
-        ChapterKind::Unsupported => Err("chapter format is not readable in mihon-rs".to_string()),
+        ChapterKind::Unsupported => Err("chapter format is not readable in mikeyomi".to_string()),
     }
 }
 
@@ -1275,7 +1275,7 @@ mod tests {
 
     fn temp_dir(tag: &str) -> PathBuf {
         let unique = format!(
-            "mihon-rs-local-{tag}-{}-{}",
+            "mikeyomi-local-{tag}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

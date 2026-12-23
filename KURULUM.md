@@ -1,17 +1,17 @@
-# mihon-rs Kurulumu / Installation (Windows & Linux)
+# Mikeyomi Kurulumu / Installation (Windows & Linux)
 
 ## Linux x64
 
-1. `mihon-rs-linux-x64-<sürüm>.tar.gz` dosyasını indirip çıkarın (`models/` klasörü `mihon-rs` yanında kalsın).
-2. `chmod +x run.sh mihon-rs bridge/jre/bin/java` ve ardından `./run.sh` çalıştırın.
+1. `mikeyomi-linux-x64-<sürüm>.tar.gz` dosyasını indirip çıkarın (`models/` klasörü `mikeyomi` yanında kalsın).
+2. `chmod +x run.sh mikeyomi bridge/jre/bin/java` ve ardından `./run.sh` çalıştırın.
 3. Gereksinim: OpenGL ve X11/Wayland destekli Linux x64 masaüstü (Ubuntu 22.04+ / Debian 12+ veya daha yeni,
    glibc 2.35+ ve libstdc++6; CPU ONNX Runtime çeviri motoru için gerekir).
    Debian/Ubuntu'da eksik kütüphaneler için:
    `sudo apt-get install -y libgl1 libegl1 libxkbcommon0 libxkbcommon-x11-0 libx11-6 libxcursor1 libxi6 libxrandr2`
 4. Bulut doğrulaması (Cloudflare/Turnstile) için **Google Chrome, Chromium, Microsoft Edge veya Brave**
    kurulu olmalıdır. Java veya Rust kurmanız gerekmez.
-5. Verileriniz `~/.local/share/mihon-rs` (veya `$XDG_DATA_HOME/mihon-rs`) altında tutulur.
-   Yerel kütüphane yolu: `./mihon-rs "/path/to/library"`.
+5. Verileriniz `~/.local/share/mikeyomi` (veya `$XDG_DATA_HOME/mikeyomi`) altında tutulur.
+   Yerel kütüphane yolu: `./mikeyomi "/path/to/library"`.
 
 Ayrıntılı İngilizce kurulum: `KURULUM.en.md`.
 
@@ -26,10 +26,10 @@ Ayrıntılı İngilizce kurulum: `KURULUM.en.md`.
 
 ## Kurulum / Install
 
-1. `mihon-rs-windows-x64-<sürüm>.zip` dosyasını indirip **tamamen** bir klasöre çıkarın.
-   Sadece `mihon-rs.exe` dosyasını taşımayın; `bridge/` klasörü, `models/` klasörü ve exe yanındaki
+1. `mikeyomi-windows-x64-<sürüm>.zip` dosyasını indirip **tamamen** bir klasöre çıkarın.
+   Sadece `mikeyomi.exe` dosyasını taşımayın; `bridge/` klasörü, `models/` klasörü ve exe yanındaki
    DLL'ler (`DirectML.dll`, `dxcompiler.dll`, `dxil.dll`, `webgpu_dawn.dll`) exe ile aynı klasörde kalmalıdır.
-2. `run.cmd` dosyasına çift tıklayın (veya `mihon-rs.exe` dosyasını açın).
+2. `run.cmd` dosyasına çift tıklayın (veya `mikeyomi.exe` dosyasını açın).
    `run.cmd` kütüphane klasörü olarak yanındaki `library/` klasörünü kullanır; yoksa oluşturulur.
 3. Windows SmartScreen "Windows korumalı bilgisayarınızı korudu" derse **Daha fazla bilgi → Yine de çalıştır**
    seçin (dosya imzasızdır).
@@ -38,12 +38,12 @@ Ayrıntılı İngilizce kurulum: `KURULUM.en.md`.
 ### Uygulama içi çeviri (Windows ve Linux)
 
 Windows ZIP'i çeviri modellerini (`models/`) ve GPU çalışma zamanı DLL'lerini exe'nin yanına paketler.
-Linux TAR.GZ aynı `models/` klasörünü `mihon-rs` yanına ekler ve CPU ONNX Runtime kullanır (Windows
+Linux TAR.GZ aynı `models/` klasörünü `mikeyomi` yanına ekler ve CPU ONNX Runtime kullanır (Windows
 DLL'leri gerekmez).
 
 - Çeviri **yalnızca önceden indirilmiş bölümlerde** (etkin indirme klasöründeki CBZ dosyaları;
-  Windows varsayılanı `%LOCALAPPDATA%\mihon-rs\downloads`, Linux varsayılanı
-  `~/.local/share/mihon-rs/downloads`; **Ayarlar → İndirilenler** bölümünden değiştirilebilir)
+  Windows varsayılanı `%LOCALAPPDATA%\mikeyomi\downloads`, Linux varsayılanı
+  `~/.local/share/mikeyomi/downloads`; **Ayarlar → İndirilenler** bölümünden değiştirilebilir)
   kullanılabilir. Çevrimiçi sayfalar, indirilmemiş bölümler ve yerel kütüphane klasörleri kapsam dışıdır.
 - İndirilmiş bir bölümü açıp okuyucu üst çubuğundaki **Çevir** düğmesine basın (Klasik ve Masaüstü
   düzenlerinde; sayfa ve Webtoon modları desteklenir). Ya da manga detay ekranında indirilmiş bölüm
@@ -53,7 +53,7 @@ DLL'leri gerekmez).
   Çöp kutusu simgesi (onaydan sonra) o bölümün kayıtlı tüm çevirilerini siler. İndirilen bölümleri silmek ve
   **Seriyi unut** işlemi de o bölümlerin kayıtlı çevirilerini kaldırır.
 - Çevrilen sayfalar `<veri klasörü>/translations/v1/` altında saklanır (Windows'ta
-  `%LOCALAPPDATA%\mihon-rs\translations\v1\`, Linux'ta `~/.local/share/mihon-rs/translations/v1/`;
+  `%LOCALAPPDATA%\mikeyomi\translations\v1\`, Linux'ta `~/.local/share/mikeyomi/translations/v1/`;
   indirme klasörüne göre ayrılır; farklı klasörlerdeki aynı adlı bölümler çakışmaz) ve bölümü veya
   uygulamayı yeniden açtığınızda otomatik yüklenir. İndirme klasörü taşındığında kayıtlı çeviriler de
   birlikte taşınır.
@@ -71,7 +71,7 @@ DLL'leri gerekmez).
    `https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.json`
 4. Katalogdan istediğiniz eklentileri **Install** ile kurun; **Göz At** ekranında kaynaklar görünecektir.
 5. Dilerseniz depo eklemeden de yerel manga klasörlerinizi kütüphaneye ekleyebilirsiniz:
-   `mihon-rs.exe "C:\path\to\library"`.
+   `mikeyomi.exe "C:\path\to\library"`.
 
 ## Yerel manga ekleme / Adding local manga
 
@@ -84,7 +84,7 @@ tek başına manga olarak açılabilir; bir manga klasörünün içine konursa o
   klasörü ekler.
 - Dosya veya klasörleri dosya yöneticinizden uygulama penceresine **sürükleyip bırakın**.
 - Manga klasörlerini/arşivlerini `library/` klasörüne koyun veya komut satırından yol verin:
-  `mihon-rs.exe "D:\Manga\One Piece.cbz" "D:\Manga"` / `./mihon-rs "/path/manga.cbz" "/path/manga"`.
+  `mikeyomi.exe "D:\Manga\One Piece.cbz" "D:\Manga"` / `./mikeyomi "/path/manga.cbz" "/path/manga"`.
 - Eklenen kaynaklar kullanıcı veri klasöründeki `local_paths.tsv` dosyasında saklanır; **Ayarlar →
   Kitaplık → Eklenen yerel kaynaklar** bölümünden kaldırılabilir. Kapaklar kapak dosyasından ya da ilk
   sayfadan otomatik çıkarılır. Tek bir mangayı diskten silmeden listeden gizlemek için detay sayfasındaki
@@ -102,24 +102,24 @@ indirme klasörü **Ayarlar → İndirilenler** bölümündedir.
 ## Verileriniz / Your data
 
 - Kütüphane, ayarlar, okuma ilerlemesi, indirilen bölümler ve eklentiler kullanıcı profilinde tutulur:
-  `%LOCALAPPDATA%\mihon-rs` (Linux'ta `~/.local/share/mihon-rs` veya `$XDG_DATA_HOME/mihon-rs`).
+  `%LOCALAPPDATA%\mikeyomi` (Linux'ta `~/.local/share/mikeyomi` veya `$XDG_DATA_HOME/mikeyomi`).
 - Programı silmek için uygulamayı kapatıp bu klasörü ve uygulama klasörünü silebilirsiniz.
-- İndirilen bölümler etkin indirme klasöründe (Windows varsayılanı `%LOCALAPPDATA%\mihon-rs\downloads`,
-  Linux varsayılanı `~/.local/share/mihon-rs/downloads`; **Ayarlar → İndirilenler** bölümünden
+- İndirilen bölümler etkin indirme klasöründe (Windows varsayılanı `%LOCALAPPDATA%\mikeyomi\downloads`,
+  Linux varsayılanı `~/.local/share/mikeyomi/downloads`; **Ayarlar → İndirilenler** bölümünden
   değiştirilebilir) CBZ olarak saklanır.
 - Çevrilmiş sayfalar `<veri klasörü>/translations/v1/` altında JPEG olarak saklanır (Windows'ta
-  `%LOCALAPPDATA%\mihon-rs\translations\v1\`, Linux'ta `~/.local/share/mihon-rs/translations/v1/`).
-- Yedek almak için uygulamayı kapatıp `%LOCALAPPDATA%\mihon-rs` klasörünü kopyalamanız yeterlidir.
+  `%LOCALAPPDATA%\mikeyomi\translations\v1\`, Linux'ta `~/.local/share/mikeyomi/translations/v1/`).
+- Yedek almak için uygulamayı kapatıp `%LOCALAPPDATA%\mikeyomi` klasörünü kopyalamanız yeterlidir.
 
 ## Sorun giderme / Troubleshooting
 
-- **"Java bridge not found"**: `bridge` klasörü `mihon-rs.exe` ile aynı dizinde olmalıdır (yanlışlıkla
+- **"Java bridge not found"**: `bridge` klasörü `mikeyomi.exe` ile aynı dizinde olmalıdır (yanlışlıkla
   sadece exe kopyalanmış olabilir).
 - **Uzantı kataloğu boş**: Henüz depo eklenmemiştir; yukarıdaki adımla bir depo URL'si ekleyin.
 - **Ekran kartı / pencere açılmıyor**: Windows sürücülerini güncelleyin; uygulama OpenGL (glow) kullanır.
 - **Bazı kaynaklarda doğrulama hatası**: Edge/Chrome/Brave kurulu olduğundan emin olun ve tekrar deneyin.
 - **Güvenlik doğrulaması / SHA-256**: İndirdiğiniz ZIP'in özetini yanındaki `SHA256SUMS` dosyasıyla
-  karşılaştırabilirsiniz (`Get-FileHash .\mihon-rs-windows-x64-*.zip -Algorithm SHA256`).
+  karşılaştırabilirsiniz (`Get-FileHash .\mikeyomi-windows-x64-*.zip -Algorithm SHA256`).
 
 ## Lisans / License
 

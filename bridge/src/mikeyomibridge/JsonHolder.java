@@ -1,9 +1,9 @@
-package mihonbridge;
+package mikeyomibridge;
 
 import kotlin.Unit;
 import kotlinx.serialization.json.Json;
 
-/** App-wide kotlinx.serialization Json instance (lenient, ignores unknown keys like Mihon's). */
+/** App-wide kotlinx.serialization Json instance (lenient, ignores unknown keys like Mikeyomi's). */
 public final class JsonHolder {
     public static final Json JSON = create();
 

@@ -1,7 +1,7 @@
 # Third-Party Notices / Üçüncü Taraf Bildirimleri
 
-`mihon-rs` is licensed under the Apache License, Version 2.0 (see `LICENSE`).
-`mihon-rs` kendi kodu Apache License 2.0 ile lisanslanmıştır (`LICENSE` dosyası).
+`Mikeyomi` is licensed under the Apache License, Version 2.0 (see `LICENSE`).
+`Mikeyomi` kendi kodu Apache License 2.0 ile lisanslanmıştır (`LICENSE` dosyası).
 
 This project ports, bundles or links against the following third-party works. Their licenses
 continue to apply to their respective code and binaries. / Bu proje aşağıdaki üçüncü taraf
@@ -83,13 +83,13 @@ Direct dependencies (check the linked crates for their transitive dependencies):
   apply. They are excluded from the git repository.
 - **Runtime DLLs (Windows only):** `DirectML.dll`, `dxcompiler.dll`, `dxil.dll` (Microsoft DirectML /
   DirectX Shader Compiler redistributables) and `webgpu_dawn.dll` (Dawn, BSD-3-Clause) are placed
-  next to `mihon-rs.exe` in the Windows ZIP for GPU inference. They are excluded from the git
+  next to `mikeyomi.exe` in the Windows ZIP for GPU inference. They are excluded from the git
   repository. The Linux archive uses CPU ONNX Runtime and contains no Windows DLLs.
 - **Translation text:** the default backend sends OCR-extracted text to Google Translate over HTTPS;
   an internet connection is required. No API key is bundled.
 - **Translation cache:** saved pages live under `<data folder>/translations/v1/`
-  (`%LOCALAPPDATA%\mihon-rs\translations\v1\` on Windows, `~/.local/share/mihon-rs/translations/v1/`
-  or `$XDG_DATA_HOME/mihon-rs/translations/v1/` on Linux) and are scoped per downloads folder so
+  (`%LOCALAPPDATA%\mikeyomi\translations\v1\` on Windows, `~/.local/share/mikeyomi/translations/v1/`
+  or `$XDG_DATA_HOME/mikeyomi/translations/v1/` on Linux) and are scoped per downloads folder so
   folders with equally named chapters do not share translations.
 - **Bundled fallback font:** `translate-core/assets/NotoSans-Regular.ttf` (Noto Sans, Copyright
   2018 The Noto Project Authors, SIL Open Font License 1.1; full license text in

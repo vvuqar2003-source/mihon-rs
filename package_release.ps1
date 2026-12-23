@@ -10,7 +10,7 @@ Set-Location $root
 
 $dist = Join-Path $root "dist"
 $stageParent = Join-Path $dist "_stage"
-$folderName = "mihon-rs-windows-x64"
+$folderName = "mikeyomi-windows-x64"
 $stage = Join-Path $stageParent $folderName
 
 function Require-Path([string]$relative, [string]$kind = "any") {
@@ -42,7 +42,7 @@ Require-Path "translate-runtime\dxil.dll" "file" | Out-Null
 Require-Path "translate-runtime\webgpu_dawn.dll" "file" | Out-Null
 
 $env:PATH = (Join-Path $env:USERPROFILE ".cargo\bin") + ";" + $env:PATH
-$mingw = Join-Path $env:LOCALAPPDATA "mihon-rs-tools\mingw64\bin"
+$mingw = Join-Path $env:LOCALAPPDATA "mikeyomi-tools\mingw64\bin"
 if (Test-Path (Join-Path $mingw "as.exe")) {
     $env:PATH = $mingw + ";" + $env:PATH
 }
@@ -51,7 +51,7 @@ if (-not $SkipBuild) {
     $cargo = Join-Path $env:USERPROFILE ".cargo\bin\cargo.exe"
     if (-not (Test-Path $cargo)) {
         $cmd = Get-Command cargo -ErrorAction SilentlyContinue
-        if ($null -eq $cmd) { throw "cargo not found; install Rust or use -SkipBuild with a built target/release/mihon-rs.exe" }
+        if ($null -eq $cmd) { throw "cargo not found; install Rust or use -SkipBuild with a built target/release/mikeyomi.exe" }
         $cargo = $cmd.Source
     }
     $toolchainArgs = @()
@@ -67,7 +67,7 @@ if (-not $SkipBuild) {
 $builtExe = if ($Binary) {
     if ([System.IO.Path]::IsPathRooted($Binary)) { $Binary } else { Join-Path $root $Binary }
 } else {
-    Join-Path $root "target\release\mihon-rs.exe"
+    Join-Path $root "target\release\mikeyomi.exe"
 }
 if (-not (Test-Path $builtExe -PathType Leaf)) {
     throw "Missing built executable: $builtExe (run without -SkipBuild or pass -Binary)"
@@ -78,7 +78,7 @@ New-Item -ItemType Directory -Path $stage | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $stage "bridge") | Out-Null
 
 Write-Host "Copying files..."
-Copy-Item -LiteralPath $builtExe -Destination (Join-Path $stage "mihon-rs.exe")
+Copy-Item -LiteralPath $builtExe -Destination (Join-Path $stage "mikeyomi.exe")
 Copy-Item -LiteralPath (Join-Path $root "run.cmd") -Destination $stage
 Copy-Item -LiteralPath (Join-Path $root "models") -Destination (Join-Path $stage "models") -Recurse
 Get-ChildItem -LiteralPath (Join-Path $root "translate-runtime") -Filter "*.dll" -File | ForEach-Object {
@@ -90,7 +90,7 @@ foreach ($doc in @("README.md", "README.en.md", "RELEASE_NOTES.md", "KURULUM.md"
 }
 $stamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
 Set-Content -Path (Join-Path $stage "VERSION.txt") -Encoding UTF8 -Value @(
-    "mihon-rs $Version",
+    "mikeyomi $Version",
     "Built: $stamp",
     "Platform: Windows x64"
 )
@@ -114,7 +114,7 @@ Set-Content -Path (Join-Path $libraryStub "OKUBENI.txt") -Encoding UTF8 -Value @
     "Ornek: library\Manga Adi\Bolum 1\001.jpg veya library\Manga Adi\Bolum 1.cbz"
 )
 
-$zipPath = Join-Path $dist ("mihon-rs-windows-x64-" + $Version + ".zip")
+$zipPath = Join-Path $dist ("mikeyomi-windows-x64-" + $Version + ".zip")
 if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
 
 Write-Host "Creating ZIP (this can take a minute for the bundled JRE)..."
@@ -127,7 +127,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 )
 
 $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-$sumPath = Join-Path $dist ("mihon-rs-windows-x64-" + $Version + "-SHA256SUMS.txt")
+$sumPath = Join-Path $dist ("mikeyomi-windows-x64-" + $Version + "-SHA256SUMS.txt")
 Set-Content -Path $sumPath -Encoding ASCII -Value ($hash + "  " + (Split-Path $zipPath -Leaf))
 
 Remove-Item -Recurse -Force $stageParent

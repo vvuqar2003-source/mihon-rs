@@ -4,7 +4,7 @@ import java.util.List;
 import java.util.Objects;
 import kotlin.jvm.internal.DefaultConstructorMarker;
 
-/** Java port of Mihon's source-api `Filter` hierarchy (Kotlin binary compatible). */
+/** Java port of Mikeyomi's source-api `Filter` hierarchy (Kotlin binary compatible). */
 public abstract class Filter {
     private final String name;
     private Object state;

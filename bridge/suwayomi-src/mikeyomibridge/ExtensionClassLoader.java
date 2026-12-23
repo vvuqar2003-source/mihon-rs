@@ -1,4 +1,4 @@
-﻿package mihonbridge;
+﻿package mikeyomibridge;
 
 import java.io.File;
 import java.io.IOException;
@@ -86,7 +86,7 @@ public final class ExtensionClassLoader extends URLClassLoader {
     private static URLClassLoader createOverlayLoader() throws ClassNotFoundException {
         try {
             File overlayDir = null;
-            String configured = System.getProperty("mihon.overlay.classes");
+            String configured = System.getProperty("mikeyomi.overlay.classes");
             if (configured != null && !configured.isEmpty()) {
                 overlayDir = new File(configured);
             }

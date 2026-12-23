@@ -1,5 +1,5 @@
 //! Rust port of `domain/.../chapter/service/ChapterRecognition.kt` and `MissingChapters.kt`.
-//! Adapted from https://github.com/mihonapp/mihon (Apache-2.0).
+//! Adapted from @@UPSTREAM_MIKEYOMI_URL@@ (Apache-2.0).
 
 use regex::Regex;
 use std::sync::LazyLock;
@@ -41,7 +41,7 @@ pub struct ChapterNumbering {
     pub chapter: Option<String>,
 }
 
-/// The subset of Mihon's `Chapter` that chapter recognition reads.
+/// The subset of Mikeyomi's `Chapter` that chapter recognition reads.
 #[derive(Debug, Clone, Default)]
 pub struct ChapterInput {
     pub name: String,

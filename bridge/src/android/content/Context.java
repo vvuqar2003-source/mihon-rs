@@ -11,7 +11,7 @@ public class Context {
     private static final Map<String, SharedPreferences> PREFS = new ConcurrentHashMap<>();
 
     public String getPackageName() {
-        return "mihon.rs";
+        return "mikeyomi.rs";
     }
 
     public SharedPreferences getSharedPreferences(String name, int mode) {

@@ -187,7 +187,7 @@ mod tests {
     use super::*;
     #[test]
     fn deletes_persist_and_failed_writes_leave_records_available_to_retry() {
-        let dir = std::env::temp_dir().join(format!("mihon-history-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mikeyomi-history-{}", std::process::id()));
         let file = dir.join("progress.tsv");
         let mut log = Progress::from_path(Some(file.clone()));
         log.set("A", "one", 3, 12);

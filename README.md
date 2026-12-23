@@ -1,29 +1,29 @@
-# mihon-rs
+# Mikeyomi
 
 ## English
 
-**mihon-rs** is a native Windows and Linux desktop port of Mihon's local library, chapter
-recognition, reader and Android extension workflow, built with Rust and egui.
+**Mikeyomi** is a native Windows and Linux desktop manga library, chapter recognizer, reader and
+Android extension app, built with Rust and egui.
 
 ### Download & run
 
 **Windows x64** (Windows 10/11):
-1. Download `mihon-rs-windows-x64-0.3.1.zip` from [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases).
-2. Extract the **whole** ZIP (`mihon-rs.exe`, `run.cmd`, `bridge/`, `models/`, the DLLs next to the exe and `library/` together) and run `run.cmd`.
+1. Download `mikeyomi-windows-x64-0.3.1.zip` from [Releases](https://github.com/vvuqar2003-source/mikeyomi/releases).
+2. Extract the **whole** ZIP (`mikeyomi.exe`, `run.cmd`, `bridge/`, `models/`, the DLLs next to the exe and `library/` together) and run `run.cmd`.
    If SmartScreen warns, choose **More info → Run anyway** (unsigned build).
 
 **Linux x64** (Ubuntu 22.04+/Debian 12+ or similar desktop):
-1. Download `mihon-rs-linux-x64-0.3.1.tar.gz` from [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases).
-2. Extract and run (keep the bundled `models/` folder next to `mihon-rs`):
+1. Download `mikeyomi-linux-x64-0.3.1.tar.gz` from [Releases](https://github.com/vvuqar2003-source/mikeyomi/releases).
+2. Extract and run (keep the bundled `models/` folder next to `mikeyomi`):
    ```bash
-   tar -xzf mihon-rs-linux-x64-0.3.1.tar.gz
-   cd mihon-rs-linux-x64
-   chmod +x run.sh mihon-rs bridge/jre/bin/java
+   tar -xzf mikeyomi-linux-x64-0.3.1.tar.gz
+   cd mikeyomi-linux-x64
+   chmod +x run.sh mikeyomi bridge/jre/bin/java
    ./run.sh
    ```
    Needs a desktop with OpenGL and X11/Wayland (`libgl1 libegl1 libxkbcommon0 libxkbcommon-x11-0 libx11-6`
    on Debian/Ubuntu, glibc 2.35+ and libstdc++6; details in [KURULUM.en.md](KURULUM.en.md)). Keep the
-   bundled `models/` folder next to `mihon-rs`; translation is included on Linux and runs on CPU.
+   bundled `models/` folder next to `mikeyomi`; translation is included on Linux and runs on CPU.
 
 Java and Rust are not required on either platform. For Cloudflare/Turnstile-protected sources,
 Edge, Chrome, Chromium or Brave must be installed (launched hidden/off-screen only when needed).
@@ -35,15 +35,15 @@ Edge, Chrome, Chromium or Brave must be installed (launched hidden/off-screen on
   **Add repository**. Example Keiyoushi URL:
   `https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.json`
 - Local manga: open **Library → +** (file) or the folder button, drag and drop files/folders onto the
-  window, pass paths (`mihon-rs.exe "D:\Manga\One Piece.cbz"` / `./mihon-rs "/path/manga"`), or put
+  window, pass paths (`mikeyomi.exe "D:\Manga\One Piece.cbz"` / `./mikeyomi "/path/manga"`), or put
   manga folders/CBZ files in `library/`. Supported: folders of images, **CBZ/ZIP, CBR/RAR, CB7/7Z,
   CBT/TAR, EPUB** and single image files (JPG, PNG, WebP, GIF, BMP, TIFF, ICO, TGA, QOI, PNM).
   Added files/folders are remembered and appear in the Library with automatically extracted covers.
-- User data: `%LOCALAPPDATA%\mihon-rs` on Windows; `~/.local/share/mihon-rs` (or `$XDG_DATA_HOME/mihon-rs`) on Linux.
+- User data: `%LOCALAPPDATA%\mikeyomi` on Windows; `~/.local/share/mikeyomi` (or `$XDG_DATA_HOME/mikeyomi`) on Linux.
 
 ### Features
 
-- Local folders, CBZ/ZIP, CBR/RAR, CB7/7Z, CBT/TAR, EPUB and image files with Mihon-style chapter recognition.
+- Local folders, CBZ/ZIP, CBR/RAR, CB7/7Z, CBT/TAR, EPUB and image files with Mikeyomi-style chapter recognition.
 - Appearance settings: dark/light theme, **accent colors** (blue, purple, green, orange, pink, teal),
   **OLED black** mode, **cover corner rounding** and **interface scale** (90–130%).
 - **Optional Desktop layout:** switch between Classic (default) and Desktop in **Settings → Appearance → Layout**
@@ -58,8 +58,8 @@ Edge, Chrome, Chromium or Brave must be installed (launched hidden/off-screen on
 - **In-app translation (Windows and Linux, downloaded chapters only):** embedded Rust translation core
   (`comic-translate-core`) with bundled ONNX detection/OCR/inpainting models; no separate translation
   app. Works on Windows (DirectML GPU with CPU fallback) and Linux (CPU ONNX Runtime), for CBZ chapters in
-  the active downloads folder (Windows default `%LOCALAPPDATA%\mihon-rs\downloads`, Linux default
-  `~/.local/share/mihon-rs/downloads`; customizable in **Settings → Downloads**). Page translation in paged
+  the active downloads folder (Windows default `%LOCALAPPDATA%\mikeyomi\downloads`, Linux default
+  `~/.local/share/mikeyomi/downloads`; customizable in **Settings → Downloads**). Page translation in paged
   and Webtoon modes plus batch chapter translation from the chapter list in both Classic and Desktop
   layouts. Circular progress shows translated/remaining pages and percentage; cancel from chapter list or
   reader; delete saved translations with confirmation. Translated pages are stored as JPEG under
@@ -84,44 +84,42 @@ included in the release archives, excluded from Git) and Java 17+ to compile the
 - **Cross-compiling from Windows to Linux:** `cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.35`
   (needs the `ziglang` and `cargo-zigbuild` packages); see `packaging/package_linux.py` for assembling the archive.
   Translation models are required (`package_linux.py` bundles local `models/`); cross builds also need a
-  Linux `libstdc++.so` at `target/linux-syslibs/libstdc++.so` (or `MIHON_LINUX_LIBSTDCXX`).
+  Linux `libstdc++.so` at `target/linux-syslibs/libstdc++.so` (or `MIKEYOMI_LINUX_LIBSTDCXX`).
 
 More details: [README.en.md](README.en.md) · [KURULUM.en.md](KURULUM.en.md) · [PAYLASIM.md](PAYLASIM.md) ·
 [RELEASE_NOTES.md](RELEASE_NOTES.md) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
 ### License
 
-Project code: **Apache License 2.0** ([LICENSE](LICENSE)). Third-party components:
-Mihon/Tachiyomi (Apache-2.0), Suwayomi-Server/AndroidCompat (MPL-2.0), bundled Java runtimes
-(BellSoft Liberica JRE 21 on Windows; Suwayomi-bundled JRE 25 on Linux, GPLv2 with Classpath Exception)
-and Rust crates. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Project code: **Apache License 2.0** ([LICENSE](LICENSE)). Third-party components and upstream
+attribution: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ---
 
 ## Türkçe
 
-**mihon-rs**, Mihon'un yerel kütüphane, bölüm tanıma, okuyucu ve Android eklenti altyapısının Rust ve
-egui ile yazılmış Windows ve Linux masaüstü portudur.
+**Mikeyomi**, yerel manga kütüphanesi, bölüm tanıma, okuyucu, indirme ve Android eklenti desteğini
+Rust ve egui ile tek masaüstü uygulamasında birleştiren Windows ve Linux uygulamasıdır.
 
 ### İndirme ve çalıştırma
 
 **Windows x64** (Windows 10/11):
-1. [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases) sayfasından `mihon-rs-windows-x64-0.3.1.zip` indir.
-2. ZIP'i **tamamen** bir klasöre çıkar (`mihon-rs.exe`, `run.cmd`, `bridge/`, `models/`, exe yanındaki DLL'ler ve `library/` birlikte kalsın) ve
+1. [Releases](https://github.com/vvuqar2003-source/mikeyomi/releases) sayfasından `mikeyomi-windows-x64-0.3.1.zip` indir.
+2. ZIP'i **tamamen** bir klasöre çıkar (`mikeyomi.exe`, `run.cmd`, `bridge/`, `models/`, exe yanındaki DLL'ler ve `library/` birlikte kalsın) ve
    `run.cmd` dosyasını çalıştır. SmartScreen uyarısında **Daha fazla bilgi → Yine de çalıştır** seç.
 
 **Linux x64** (Ubuntu 22.04+/Debian 12+ or similar desktop):
-1. [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases) sayfasından `mihon-rs-linux-x64-0.3.1.tar.gz` indir.
-2. Çıkar ve çalıştır (`models/` klasörü `mihon-rs` yanında kalsın):
+1. [Releases](https://github.com/vvuqar2003-source/mikeyomi/releases) sayfasından `mikeyomi-linux-x64-0.3.1.tar.gz` indir.
+2. Çıkar ve çalıştır (`models/` klasörü `mikeyomi` yanında kalsın):
    ```bash
-   tar -xzf mihon-rs-linux-x64-0.3.1.tar.gz
-   cd mihon-rs-linux-x64
-   chmod +x run.sh mihon-rs bridge/jre/bin/java
+   tar -xzf mikeyomi-linux-x64-0.3.1.tar.gz
+   cd mikeyomi-linux-x64
+   chmod +x run.sh mikeyomi bridge/jre/bin/java
    ./run.sh
    ```
    OpenGL ve X11/Wayland destekli masaüstü gerekir (Ubuntu 22.04+ / Debian 12+ veya daha yeni, glibc 2.35+
    ve libstdc++6; Debian/Ubuntu'da `libgl1 libegl1 libxkbcommon0 libxkbcommon-x11-0 libx11-6`;
-   ayrıntılar [KURULUM.en.md](KURULUM.en.md) ve `KURULUM.md` içinde). `models/` klasörünü `mihon-rs`
+   ayrıntılar [KURULUM.en.md](KURULUM.en.md) ve `KURULUM.md` içinde). `models/` klasörünü `mikeyomi`
    yanında tutun; çeviri Linux'ta CPU üzerinde dahil gelir.
 
 Java ve Rust gerekmez. Cloudflare/Turnstile korumalı kaynaklar için Edge, Chrome, Chromium veya Brave
@@ -134,16 +132,16 @@ kurulu olmalıdır (gerektiğinde görünmez/ekran dışı açılır).
   düğmesine bas. Örnek Keiyoushi adresi:
   `https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.json`
 - Yerel manga için **Kütüphane → +** (dosya) veya klasör düğmesini kullan, dosya/klasörleri pencereye
-  sürükleyip bırak, yol ver (`mihon-rs.exe "D:\Manga\One Piece.cbz"` / `./mihon-rs "/path/manga"`) ya da
+  sürükleyip bırak, yol ver (`mikeyomi.exe "D:\Manga\One Piece.cbz"` / `./mikeyomi "/path/manga"`) ya da
   manga klasörlerini/CBZ dosyalarını `library/` içine koy. Desteklenenler: resim klasörleri,
   **CBZ/ZIP, CBR/RAR, CB7/7Z, CBT/TAR, EPUB** ve tek resim dosyaları (JPG, PNG, WebP, GIF, BMP, TIFF,
   ICO, TGA, QOI, PNM). Eklenen dosya/klasörler hatırlanır ve kapakları otomatik çıkarılarak kütüphanede görünür.
-- Kullanıcı verileri: Windows'ta `%LOCALAPPDATA%\mihon-rs`; Linux'ta `~/.local/share/mihon-rs`
-  (veya `$XDG_DATA_HOME/mihon-rs`).
+- Kullanıcı verileri: Windows'ta `%LOCALAPPDATA%\mikeyomi`; Linux'ta `~/.local/share/mikeyomi`
+  (veya `$XDG_DATA_HOME/mikeyomi`).
 
 ### Özellikler
 
-- Klasörler, CBZ/ZIP, CBR/RAR, CB7/7Z, CBT/TAR, EPUB ve resim dosyaları; Mihon tarzı bölüm tanıma.
+- Klasörler, CBZ/ZIP, CBR/RAR, CB7/7Z, CBT/TAR, EPUB ve resim dosyaları; akıllı bölüm tanıma.
 - Görünüm ayarları: koyu/açık tema, **vurgu renkleri** (mavi, mor, yeşil, turuncu, pembe, turkuaz),
   **OLED siyah** modu, **kapak köşe yuvarlaklığı** ve **arayüz ölçeği** (%90–130).
 - **İsteğe bağlı Masaüstü düzeni:** **Ayarlar → Görünüm → Düzen** bölümünden Klasik (varsayılan) ve
@@ -159,8 +157,8 @@ kurulu olmalıdır (gerektiğinde görünmez/ekran dışı açılır).
 - **Uygulama içi çeviri (Windows ve Linux, yalnızca indirilmiş bölümler):** gömülü Rust çeviri çekirdeği
   (`comic-translate-core`) ve paketlenmiş ONNX tespit/OCR/inpainting modelleri; ayrı çeviri uygulaması
   gerekmez. Windows'ta DirectML GPU (gerekirse CPU), Linux'ta CPU ONNX Runtime ile etkin indirme
-  klasöründeki CBZ bölümlerinde çalışır (Windows varsayılanı `%LOCALAPPDATA%\mihon-rs\downloads`, Linux
-  varsayılanı `~/.local/share/mihon-rs/downloads`; **Ayarlar → İndirilenler** bölümünden değiştirilebilir).
+  klasöründeki CBZ bölümlerinde çalışır (Windows varsayılanı `%LOCALAPPDATA%\mikeyomi\downloads`, Linux
+  varsayılanı `~/.local/share/mikeyomi/downloads`; **Ayarlar → İndirilenler** bölümünden değiştirilebilir).
   Sayfa ve Webtoon modunda sayfa çevirisi, hem Klasik hem Masaüstü düzeninde bölüm listesinden toplu bölüm
   çevirisi. Dairesel ilerleme göstergesi yüzdeyi, satır ve okuyucu üst çubuğu çevrilen/kalan sayfaları
   gösterir; bölüm listesinden veya okuyucudan iptal, onaylı silme vardır. Çevrilen sayfalar
@@ -191,14 +189,12 @@ gerekmez). Bunlar Git dışında tutulur.
 - **Windows'tan Linux'a çapraz derleme:** `cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.35`
   (`ziglang` ve `cargo-zigbuild` gerekir); arşivi oluşturmak için `packaging/package_linux.py` betiğine bak.
   Çeviri modelleri için yerel `models/` klasörü gerekir; çapraz derlemede ayrıca `target/linux-syslibs/libstdc++.so`
-  (veya `MIHON_LINUX_LIBSTDCXX`) bulunmalıdır.
+  (veya `MIKEYOMI_LINUX_LIBSTDCXX`) bulunmalıdır.
 
 Ayrıntılar: [README.en.md](README.en.md) · [KURULUM.en.md](KURULUM.en.md) · [PAYLASIM.md](PAYLASIM.md) ·
 [RELEASE_NOTES.md](RELEASE_NOTES.md) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
 ### Lisans
 
-Proje kodu: **Apache License 2.0** ([LICENSE](LICENSE)). Üçüncü taraf bileşenler:
-Mihon/Tachiyomi (Apache-2.0), Suwayomi-Server/AndroidCompat (MPL-2.0), paketlenmiş Java çalışma zamanları
-(Windows'ta BellSoft Liberica JRE 21; Linux'ta Suwayomi ile gelen JRE 25, GPLv2 + Classpath Exception)
-ve Rust crate'leri. Ayrıntılar: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Proje kodu: **Apache License 2.0** ([LICENSE](LICENSE)). Üçüncü taraf bileşenler ve kaynak atıfları:
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

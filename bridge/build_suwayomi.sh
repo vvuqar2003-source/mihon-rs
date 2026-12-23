@@ -12,17 +12,17 @@ if [ ! -f "$RUNTIME_JAR" ]; then
     exit 1
 fi
 mkdir -p "$DIR/suwayomi-classes"
-rm -f "$DIR/suwayomi-classes/mihonbridge/SuwayomiMain.class"
+rm -f "$DIR/suwayomi-classes/mikeyomibridge/SuwayomiMain.class"
 rm -rf "$DIR/suwayomi-classes/keiyoushi"
 find "$DIR/suwayomi-src" -name '*.java' -print > "$DIR/suwayomi-sources.txt"
 "$JAVA" -jar "$DIR/ecj.jar" -nowarn -encoding UTF-8 -source 17 -target 17 \
     -cp "$RUNTIME_JAR:$XMLPULL" -d "$DIR/suwayomi-classes" @"$DIR/suwayomi-sources.txt"
-if [ ! -f "$DIR/suwayomi-classes/mihonbridge/SuwayomiMain.class" ]; then
+if [ ! -f "$DIR/suwayomi-classes/mikeyomibridge/SuwayomiMain.class" ]; then
     echo "SuwayomiMain.class was not produced" >&2
     exit 1
 fi
 mkdir -p "$DIR/suwayomi-classes/META-INF/services"
-echo "mihonbridge.InlineMainDispatcherFactory" > "$DIR/suwayomi-classes/META-INF/services/kotlinx.coroutines.internal.MainDispatcherFactory"
+echo "mikeyomibridge.InlineMainDispatcherFactory" > "$DIR/suwayomi-classes/META-INF/services/kotlinx.coroutines.internal.MainDispatcherFactory"
 
 if [ -f "$DIR/suwayomi-patch/JarPatch.java" ]; then
     mkdir -p "$DIR/suwayomi-patch/classes"

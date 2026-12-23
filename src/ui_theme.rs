@@ -1,6 +1,6 @@
-//! Mihon (Material 3 / Material You) look & feel for the egui desktop UI.
+//! Mikeyomi (Material 3 / Material You) look & feel for the egui desktop UI.
 //!
-//! Colors are taken from Mihon's default `TachiyomiColorScheme`
+//! Colors are taken from Mikeyomi's default `TachiyomiColorScheme`
 //! (`eu.kanade.presentation.theme.colorscheme.TachiyomiColorScheme`), dark and light variants.
 //! Also provides Roboto-like typography (Segoe UI on Windows), hand-drawn Material-style vector
 //! icons and a few Material 3 widgets (buttons, chips, switches, search field, navigation items).
@@ -71,8 +71,8 @@ fn c(hex: u32) -> Color32 {
 }
 
 impl Palette {
-    /// Mihon default dark theme (`TachiyomiColorScheme.darkScheme`).
-    pub fn mihon_dark() -> Self {
+    /// Mikeyomi default dark theme (`TachiyomiColorScheme.darkScheme`).
+    pub fn mikeyomi_dark() -> Self {
         Self {
             primary: c(0xB0C6FF),
             on_primary: c(0x002D6E),
@@ -108,8 +108,8 @@ impl Palette {
         }
     }
 
-    /// Mihon default light theme (`TachiyomiColorScheme.lightScheme`).
-    pub fn mihon_light() -> Self {
+    /// Mikeyomi default light theme (`TachiyomiColorScheme.lightScheme`).
+    pub fn mikeyomi_light() -> Self {
         Self {
             primary: c(0x0058CA),
             on_primary: c(0xFFFFFF),
@@ -148,9 +148,9 @@ impl Palette {
     /// Builds the palette for the chosen theme, accent color and OLED-black option.
     pub fn for_theme(dark: bool, accent: AccentColor, oled_black: bool) -> Self {
         let mut pal = if dark {
-            Self::mihon_dark()
+            Self::mikeyomi_dark()
         } else {
-            Self::mihon_light()
+            Self::mikeyomi_light()
         };
         pal.apply_accent(accent);
         if dark && oled_black {
@@ -177,7 +177,7 @@ impl Palette {
     }
 
     /// Recolors the Material primary/secondary/tertiary roles from the accent hue while keeping
-    /// the neutral Mihon surface palette. Mihon blue is the original palette and is left as-is.
+    /// the neutral Mikeyomi surface palette. Mikeyomi blue is the original palette and is left as-is.
     fn apply_accent(&mut self, accent: AccentColor) {
         if accent == AccentColor::Blue {
             return;
@@ -435,17 +435,17 @@ pub fn install_fonts(ctx: &egui::Context) {
         let mut fonts = egui::FontDefinitions::default();
         fonts
             .font_data
-            .insert("mihon-regular".into(), egui::FontData::from_owned(regular).into());
+            .insert("mikeyomi-regular".into(), egui::FontData::from_owned(regular).into());
         fonts
             .font_data
-            .insert("mihon-semibold".into(), egui::FontData::from_owned(semibold).into());
+            .insert("mikeyomi-semibold".into(), egui::FontData::from_owned(semibold).into());
         fonts
             .font_data
-            .insert("mihon-bold".into(), egui::FontData::from_owned(bold).into());
+            .insert("mikeyomi-bold".into(), egui::FontData::from_owned(bold).into());
         for (family, font) in [
-            ("mihon-regular", "mihon-regular"),
-            ("mihon-medium", "mihon-semibold"),
-            ("mihon-bold", "mihon-bold"),
+            ("mikeyomi-regular", "mikeyomi-regular"),
+            ("mikeyomi-medium", "mikeyomi-semibold"),
+            ("mikeyomi-bold", "mikeyomi-bold"),
         ] {
             fonts
                 .families
@@ -455,12 +455,12 @@ pub fn install_fonts(ctx: &egui::Context) {
             .families
             .entry(FontFamily::Proportional)
             .or_default()
-            .insert(0, "mihon-regular".into());
+            .insert(0, "mikeyomi-regular".into());
         fonts
             .families
             .entry(FontFamily::Monospace)
             .or_default()
-            .insert(0, "mihon-regular".into());
+            .insert(0, "mikeyomi-regular".into());
         ctx.set_fonts(fonts);
         FONTS_LOADED.store(true, Ordering::Relaxed);
     }
@@ -468,7 +468,7 @@ pub fn install_fonts(ctx: &egui::Context) {
 
 pub fn font_regular(size: f32) -> FontId {
     if FONTS_LOADED.load(Ordering::Relaxed) {
-        FontId::new(size, FontFamily::Name("mihon-regular".into()))
+        FontId::new(size, FontFamily::Name("mikeyomi-regular".into()))
     } else {
         FontId::proportional(size)
     }
@@ -476,7 +476,7 @@ pub fn font_regular(size: f32) -> FontId {
 
 pub fn font_medium(size: f32) -> FontId {
     if FONTS_LOADED.load(Ordering::Relaxed) {
-        FontId::new(size, FontFamily::Name("mihon-medium".into()))
+        FontId::new(size, FontFamily::Name("mikeyomi-medium".into()))
     } else {
         FontId::proportional(size)
     }
@@ -484,7 +484,7 @@ pub fn font_medium(size: f32) -> FontId {
 
 pub fn font_bold(size: f32) -> FontId {
     if FONTS_LOADED.load(Ordering::Relaxed) {
-        FontId::new(size, FontFamily::Name("mihon-bold".into()))
+        FontId::new(size, FontFamily::Name("mikeyomi-bold".into()))
     } else {
         FontId::proportional(size)
     }
@@ -1098,7 +1098,7 @@ pub fn paint_badge(
     size
 }
 
-/// Paints a manga cover (real image when available, otherwise a colorful Mihon-style placeholder).
+/// Paints a manga cover (real image when available, otherwise a colorful Mikeyomi-style placeholder).
 /// Real covers are drawn with rounded corners, a soft drop shadow and a hairline edge highlight.
 pub fn paint_cover(
     ui: &Ui,

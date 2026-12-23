@@ -21,8 +21,8 @@ impl ReaderApp {
                     self.reader_open = false;
                     let title = self
                         .selected_manga
-                        .map(|i| format!("{} | mihon-rs", self.mangas[i].name))
-                        .unwrap_or_else(|| "mihon-rs".to_owned());
+                        .map(|i| format!("{} | Mikeyomi", self.mangas[i].name))
+                        .unwrap_or_else(|| "Mikeyomi".to_owned());
                     ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
                 }
                 let Some(m) = self.selected_manga.and_then(|idx| self.mangas.get(idx)) else {

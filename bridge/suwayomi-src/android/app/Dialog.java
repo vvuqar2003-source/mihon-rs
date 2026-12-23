@@ -10,7 +10,7 @@ import android.view.Window;
  * Working stand-in for Android's Dialog (the android-jar stub throws "Stub!"). TachiyomiX's
  * captcha overlay creates a Dialog to host the WebView; showing the dialog is the signal that
  * the user has to interact with the offscreen CEF WebView, so it starts/stops the captcha
- * overlay stream to the mihon-rs window.
+ * overlay stream to the mikeyomi window.
  */
 public class Dialog implements DialogInterface {
     private static volatile Dialog shown;
@@ -70,8 +70,8 @@ public class Dialog implements DialogInterface {
         }
         showing = true;
         shown = this;
-        System.err.println("[captcha] Dialog.show -> CaptchaOverlay.enabled=" + mihonbridge.CaptchaOverlay.enabled());
-        mihonbridge.CaptchaOverlay.show();
+        System.err.println("[captcha] Dialog.show -> CaptchaOverlay.enabled=" + mikeyomibridge.CaptchaOverlay.enabled());
+        mikeyomibridge.CaptchaOverlay.show();
     }
 
     @Override
@@ -83,7 +83,7 @@ public class Dialog implements DialogInterface {
         if (shown == this) {
             shown = null;
         }
-        mihonbridge.CaptchaOverlay.hide();
+        mikeyomibridge.CaptchaOverlay.hide();
         OnDismissListener listener = onDismiss;
         if (listener != null) {
             listener.onDismiss(this);

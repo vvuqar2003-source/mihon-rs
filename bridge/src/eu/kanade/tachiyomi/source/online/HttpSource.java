@@ -5,7 +5,7 @@ import java.security.MessageDigest;
 import okhttp3.Headers;
 
 /**
- * Minimal JVM stand-in for Mihon's abstract HttpSource. TachiyomiX (bundled in each extension
+ * Minimal JVM stand-in for Mikeyomi's abstract HttpSource. TachiyomiX (bundled in each extension
  * jar) extends this class; only the members it actually calls are implemented here.
  */
 public abstract class HttpSource {
@@ -20,7 +20,7 @@ public abstract class HttpSource {
     public HttpSource() {
     }
 
-    /** Stand-in for Mihon's injected `network` property (Injekt lazy delegate). */
+    /** Stand-in for Mikeyomi's injected `network` property (Injekt lazy delegate). */
     public eu.kanade.tachiyomi.network.NetworkHelper getNetwork() {
         return eu.kanade.tachiyomi.network.NetworkHelper.INSTANCE;
     }

@@ -1,9 +1,9 @@
-# mihon-rs Installation / Kurulum (English)
+# Mikeyomi Installation / Kurulum (English)
 
 ## Windows x64
 
-1. Download `mihon-rs-windows-x64-<version>.zip` from GitHub Releases.
-2. Extract the **whole** archive to a folder (`mihon-rs.exe`, `run.cmd`, `bridge/`, `models/`, the
+1. Download `mikeyomi-windows-x64-<version>.zip` from GitHub Releases.
+2. Extract the **whole** archive to a folder (`mikeyomi.exe`, `run.cmd`, `bridge/`, `models/`, the
    DLLs next to the exe and `library/` together).
 3. Run `run.cmd`. If SmartScreen warns, choose **More info → Run anyway** (unsigned build).
 4. No Java or Rust is required; the release bundles the runtime. Edge/Chrome/Brave is needed only for
@@ -12,13 +12,13 @@
 ### In-app translation (Windows and Linux)
 
 The Windows ZIP bundles the translation models (`models/`) and GPU runtime DLLs (`DirectML.dll`,
-`dxcompiler.dll`, `dxil.dll`, `webgpu_dawn.dll`) next to `mihon-rs.exe`; keep them together. The Linux
-TAR.GZ bundles the same `models/` folder next to `mihon-rs` and uses CPU ONNX Runtime (no Windows
+`dxcompiler.dll`, `dxil.dll`, `webgpu_dawn.dll`) next to `mikeyomi.exe`; keep them together. The Linux
+TAR.GZ bundles the same `models/` folder next to `mikeyomi` and uses CPU ONNX Runtime (no Windows
 DLLs are needed).
 
 - Translation works **only for already-downloaded chapters** (CBZ files in the active downloads
-  folder; Windows default `%LOCALAPPDATA%\mihon-rs\downloads`, Linux default
-  `~/.local/share/mihon-rs/downloads`; changeable in **Settings → Downloads**).
+  folder; Windows default `%LOCALAPPDATA%\mikeyomi\downloads`, Linux default
+  `~/.local/share/mikeyomi/downloads`; changeable in **Settings → Downloads**).
   Online pages, non-downloaded chapters and local-library folders are not translated.
 - Open a downloaded chapter, then press **Translate** in the reader header (Classic and Desktop
   layouts; paged and Webtoon modes are supported). Or, in a downloaded chapter row of the manga
@@ -30,8 +30,8 @@ DLLs are needed).
   (with confirmation) to delete all saved translations for that chapter. Deleting downloaded
   chapters and **Forget series** also remove their saved translations.
 - Translated pages are stored under `<data folder>/translations/v1/`
-  (`%LOCALAPPDATA%\mihon-rs\translations\v1\` on Windows,
-  `~/.local/share/mihon-rs/translations/v1/` on Linux; scoped per downloads folder, so equally named
+  (`%LOCALAPPDATA%\mikeyomi\translations\v1\` on Windows,
+  `~/.local/share/mikeyomi/translations/v1/` on Linux; scoped per downloads folder, so equally named
   chapters in different folders do not collide) and are loaded automatically when you reopen the
   chapter or restart the app. Moving the downloads folder carries saved translations along.
 - Choose source/target languages in **Settings → Translation** (Classic) or **Settings → Languages
@@ -46,15 +46,15 @@ Requirements: a desktop Linux x64 distribution with OpenGL/X11 or Wayland (Ubunt
 or similar, glibc 2.35+ and libstdc++6; needed for the CPU ONNX Runtime translation engine). No Java
 or Rust is required; the release bundles the JRE and Java bridge.
 
-1. Download `mihon-rs-linux-x64-<version>.tar.gz` from GitHub Releases.
+1. Download `mikeyomi-linux-x64-<version>.tar.gz` from GitHub Releases.
 2. Extract and run:
    ```bash
-   tar -xzf mihon-rs-linux-x64-<version>.tar.gz
-   cd mihon-rs-linux-x64
-   chmod +x run.sh mihon-rs bridge/jre/bin/java
+   tar -xzf mikeyomi-linux-x64-<version>.tar.gz
+   cd mikeyomi-linux-x64
+   chmod +x run.sh mikeyomi bridge/jre/bin/java
    ./run.sh
    ```
-   Keep the bundled `models/` folder next to `mihon-rs` for in-app translation. If your archive
+   Keep the bundled `models/` folder next to `mikeyomi` for in-app translation. If your archive
    manager preserves permissions, `chmod` is not needed.
 3. On Ubuntu/Debian, if OpenGL/X11 libraries are missing:
    ```bash
@@ -66,10 +66,10 @@ or Rust is required; the release bundles the JRE and Java bridge.
 5. First start is empty: open **Browse → Extensions** (top-right icon), add a repository URL such as
    `https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.json`, then install extensions.
 
-User data on Linux is stored in `~/.local/share/mihon-rs` or `$XDG_DATA_HOME/mihon-rs`
-(`%LOCALAPPDATA%\mihon-rs` on Windows). Downloaded chapters live in the active downloads folder
-(Windows default `%LOCALAPPDATA%\mihon-rs\downloads`, Linux default
-`~/.local/share/mihon-rs/downloads`; configurable in **Settings → Downloads**). The translation
+User data on Linux is stored in `~/.local/share/mikeyomi` or `$XDG_DATA_HOME/mikeyomi`
+(`%LOCALAPPDATA%\mikeyomi` on Windows). Downloaded chapters live in the active downloads folder
+(Windows default `%LOCALAPPDATA%\mikeyomi\downloads`, Linux default
+`~/.local/share/mikeyomi/downloads`; configurable in **Settings → Downloads**). The translation
 cache is under `<data folder>/translations/v1/` on both platforms.
 
 ## Adding extensions (all platforms)
@@ -95,8 +95,8 @@ Ways to add local manga:
 - Pass paths on the command line (files and folders are added to your local sources):
 
 ```bash
-./mihon-rs "/path/to/manga.cbz" "/path/to/manga/folder"   # Linux
-mihon-rs.exe "D:\Manga\One Piece.cbz" "D:\Manga"          # Windows
+./mikeyomi "/path/to/manga.cbz" "/path/to/manga/folder"   # Linux
+mikeyomi.exe "D:\Manga\One Piece.cbz" "D:\Manga"          # Windows
 ```
 
 Added files/folders are saved in `local_paths.tsv` under the user data folder and can be removed in
@@ -108,9 +108,9 @@ manga from the library without touching the disk, use **Remove from library** in
 Other useful commands:
 
 ```bash
-./mihon-rs chapters "/path/to/file.cbz"   # list chapters (file or folder)
-./mihon-rs pages "/path/to/file.cbz"      # list pages inside any supported archive
-./mihon-rs export "/path/to/file.cbz" out # extract pages to a folder
+./mikeyomi chapters "/path/to/file.cbz"   # list chapters (file or folder)
+./mikeyomi pages "/path/to/file.cbz"      # list pages inside any supported archive
+./mikeyomi export "/path/to/file.cbz" out # extract pages to a folder
 ```
 
 ## Appearance

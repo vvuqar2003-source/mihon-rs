@@ -325,7 +325,7 @@ fn has_models(dir: &Path) -> bool {
 /// the source manifest directory (development copy).
 pub fn models_dir() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
-    for var in ["MIHON_RS_MODELS_DIR", "MIHON_TRANSLATE_MODELS"] {
+    for var in ["MIKEYOMI_MODELS_DIR", "MIKEYOMI_TRANSLATE_MODELS"] {
         if let Some(value) = std::env::var_os(var) {
             if !value.is_empty() {
                 candidates.push(PathBuf::from(value));
@@ -335,7 +335,7 @@ pub fn models_dir() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("models"));
-            // target/debug/mihon-rs.exe or target/release/mihon-rs.exe -> repo/models
+            // target/debug/mikeyomi.exe or target/release/mikeyomi.exe -> repo/models
             if let Some(root) = dir.parent().and_then(Path::parent) {
                 candidates.push(root.join("models"));
             }
@@ -370,7 +370,7 @@ pub fn build_config(source: &str, target: &str) -> Result<Config, String> {
             ocr_model.display()
         ));
     }
-    let device = std::env::var("MIHON_TRANSLATE_DEVICE")
+    let device = std::env::var("MIKEYOMI_TRANSLATE_DEVICE")
         .map(|value| Device::parse(&value))
         .unwrap_or(Device::Auto);
     Ok(Config {
@@ -380,11 +380,11 @@ pub fn build_config(source: &str, target: &str) -> Result<Config, String> {
         ocr_dict: ocr_dict.to_string_lossy().into_owned(),
         source_lang: core_lang_name(source).to_string(),
         target_lang: core_lang_name(target).to_string(),
-        endpoint: std::env::var("MIHON_TRANSLATE_ENDPOINT")
+        endpoint: std::env::var("MIKEYOMI_TRANSLATE_ENDPOINT")
             .ok()
             .filter(|value| !value.trim().is_empty()),
-        api_key: std::env::var("MIHON_TRANSLATE_API_KEY").unwrap_or_default(),
-        model: std::env::var("MIHON_TRANSLATE_MODEL")
+        api_key: std::env::var("MIKEYOMI_TRANSLATE_API_KEY").unwrap_or_default(),
+        model: std::env::var("MIKEYOMI_TRANSLATE_MODEL")
             .unwrap_or_else(|_| "google-translate".to_string()),
         min_font: 9.0,
         max_font: 40.0,
@@ -394,7 +394,7 @@ pub fn build_config(source: &str, target: &str) -> Result<Config, String> {
         // Pages are translated individually; the webtoon flag only controls
         // detector slicing inside the core pipeline.
         webtoon: false,
-        verbose: std::env::var_os("MIHON_TRANSLATE_VERBOSE").is_some(),
+        verbose: std::env::var_os("MIKEYOMI_TRANSLATE_VERBOSE").is_some(),
         progress: None,
     })
 }
@@ -701,7 +701,7 @@ mod tests {
     #[test]
     fn cache_directories_are_scoped_per_download_root() {
         let base = std::env::temp_dir().join(format!(
-            "mihon-translation-roots-{}",
+            "mikeyomi-translation-roots-{}",
             std::process::id()
         ));
         let root_a = Path::new("books-a").join("Shelf");
@@ -727,7 +727,7 @@ mod tests {
     #[test]
     fn removes_chapter_series_and_migrates_root_caches() {
         let base = std::env::temp_dir().join(format!(
-            "mihon-translation-cache-{}",
+            "mikeyomi-translation-cache-{}",
             std::process::id()
         ));
         let old_root = Path::new("manga-root");

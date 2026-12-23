@@ -20,8 +20,8 @@ public final class Build {
         public static final int UPSIDE_DOWN_CAKE = 34;
     }
 
-    public static final String MANUFACTURER = "mihon-rs";
+    public static final String MANUFACTURER = "mikeyomi";
     public static final String MODEL = "PC";
-    public static final String BRAND = "mihon-rs";
+    public static final String BRAND = "mikeyomi";
     public static final String DEVICE = "pc";
 }

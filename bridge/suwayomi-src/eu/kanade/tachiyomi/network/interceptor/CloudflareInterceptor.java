@@ -7,7 +7,7 @@ import java.util.List;
 import java.util.Locale;
 import kotlin.Unit;
 import kotlin.jvm.functions.Function1;
-import mihonbridge.CloudflareChallengeSolver;
+import mikeyomibridge.CloudflareChallengeSolver;
 import okhttp3.Cookie;
 import okhttp3.HttpUrl;
 import okhttp3.Interceptor;

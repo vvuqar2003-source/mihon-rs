@@ -1,8 +1,8 @@
-//! Native script extension engine for mihon-rs.
+//! Native script extension engine for mikeyomi.
 //!
-//! Mihon's Android extensions are JVM/APK code and cannot run on a PC without a full JVM/Android
+//! Mikeyomi's Android extensions are JVM/APK code and cannot run on a PC without a full JVM/Android
 //! bridge. Script extensions are the native PC counterpart: a folder under
-//! `%LOCALAPPDATA%\mihon-rs\scripts\<id>` holding an `extension.json` manifest and a `main.rhai`
+//! `%LOCALAPPDATA%\mikeyomi\scripts\<id>` holding an `extension.json` manifest and a `main.rhai`
 //! script that implements `search(query)`, `chapters(manga_url)` and `pages(chapter_url)`.
 
 use crate::extensions;
@@ -48,7 +48,7 @@ pub struct ScriptChapter {
     pub memo: String,
 }
 
-pub const DEFAULT_TEMPLATE: &str = r#"// mihon-rs native script extension.
+pub const DEFAULT_TEMPLATE: &str = r#"// mikeyomi native script extension.
 // Implement search(query), chapters(manga_url) and pages(chapter_url).
 //
 // Host functions:
@@ -687,7 +687,7 @@ mod tests {
 
     fn temp_extension(id: &str, script: &str) -> ScriptExtension {
         let dir =
-            std::env::temp_dir().join(format!("mihon-rs-script-test-{}-{id}", std::process::id()));
+            std::env::temp_dir().join(format!("mikeyomi-script-test-{}-{id}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let script_path = dir.join("main.rhai");
         fs::write(&script_path, script).unwrap();

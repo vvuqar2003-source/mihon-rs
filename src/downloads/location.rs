@@ -6,7 +6,7 @@ pub fn validate(root: &Path) -> io::Result<()> {
     if !root.symlink_metadata()?.is_dir() {
         return Err(io::Error::other("Select an existing directory"));
     }
-    let probe = root.join(format!(".mihon-check-{}", std::process::id()));
+    let probe = root.join(format!(".mikeyomi-check-{}", std::process::id()));
     drop(File::create_new(&probe)?);
     fs::remove_file(probe)
 }
@@ -37,7 +37,7 @@ pub fn change(old: &Path, new: &Path, commit: impl FnOnce() -> io::Result<()>) -
     validate(new)?;
     let _ = try_scan(new)?;
     // A bind mount or a different spelling may still refer to the same directory.
-    let probe = old.join(format!(".mihon-source-{}", std::process::id()));
+    let probe = old.join(format!(".mikeyomi-source-{}", std::process::id()));
     drop(File::create_new(&probe)?);
     let same = new.join(probe.file_name().unwrap()).try_exists();
     fs::remove_file(probe)?;
@@ -105,7 +105,7 @@ mod tests {
     use super::*;
     #[test]
     fn move_preserves_conflicts_and_originals_until_commit_then_merges() {
-        let dir = std::env::temp_dir().join(format!("mihon-change-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mikeyomi-change-{}", std::process::id()));
         let old = dir.join("one");
         let new = dir.join("two");
         let a = chapter_path(&old, "A / B", "ch:1");
@@ -138,7 +138,7 @@ mod tests {
     }
     #[test]
     fn missing_source_blocks_a_switch_but_an_empty_folder_can_move() {
-        let dir = std::env::temp_dir().join(format!("mihon-empty-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mikeyomi-empty-{}", std::process::id()));
         let old = dir.join("old");
         let new = dir.join("new");
         fs::create_dir_all(&new).unwrap();
@@ -154,7 +154,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn linked_folders_never_import_or_receive_chapters() {
-        let dir = std::env::temp_dir().join(format!("mihon-link-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mikeyomi-link-{}", std::process::id()));
         let old = dir.join("old");
         let new = dir.join("new");
         fs::create_dir_all(old.join("Title")).unwrap();

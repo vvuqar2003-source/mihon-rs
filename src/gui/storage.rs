@@ -230,7 +230,7 @@ impl ReaderApp {
         );
         ui.add_space(8.);
         if self.folder.unavailable {
-            ui.colored_label(p.error,tr("Klasör kullanılamıyor.","Reconnect the current download drive and reopen Mihon before changing folders."));
+            ui.colored_label(p.error,tr("Klasör kullanılamıyor.","Reconnect the current download drive and reopen Mikeyomi before changing folders."));
         }
         if let Some(note) = &self.folder.notice {
             ui.colored_label(p.error, note);
@@ -273,9 +273,9 @@ impl ReaderApp {
             let count = self.downloaded.len();
             if !self.folder.unavailable {
                 let hint = match count {
-                    0 => tr("Taşınacak bölüm yok. Yeni klasördeki bölümler eklenecek.", "No chapters to move. Mihon will scan the new folder for existing downloads.").to_string(),
-                    1 => tr("İndirilen bölüm yeni klasöre taşınacak. Kopya doğrulandıktan sonra asıl dosya silinecek.", "Move the downloaded chapter here? Mihon will verify the copy before deleting the original.").to_string(),
-                    _ => crate::trf!("İndirilen {count} bölüm buraya taşınsın mı? Kopyalar doğrulandıktan sonra asıl dosyalar silinecek.", "Move all {count} downloaded chapters here? Mihon will verify the copies before deleting the originals."),
+                    0 => tr("Taşınacak bölüm yok. Yeni klasördeki bölümler eklenecek.", "No chapters to move. Mikeyomi will scan the new folder for existing downloads.").to_string(),
+                    1 => tr("İndirilen bölüm yeni klasöre taşınacak. Kopya doğrulandıktan sonra asıl dosya silinecek.", "Move the downloaded chapter here? Mikeyomi will verify the copy before deleting the original.").to_string(),
+                    _ => crate::trf!("İndirilen {count} bölüm buraya taşınsın mı? Kopyalar doğrulandıktan sonra asıl dosyalar silinecek.", "Move all {count} downloaded chapters here? Mikeyomi will verify the copies before deleting the originals."),
                 };
                 ui.add_space(5.);
                 ui.label(

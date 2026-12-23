@@ -7,6 +7,6 @@ public final class InjektKt {
     }
 
     public static InjektScope getInjekt() {
-        return mihonbridge.BridgeInjekt.INSTANCE;
+        return mikeyomibridge.BridgeInjekt.INSTANCE;
     }
 }

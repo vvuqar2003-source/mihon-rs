@@ -1,4 +1,4 @@
-package mihonbridge;
+package mikeyomibridge;
 
 import eu.kanade.tachiyomi.source.model.FilterList;
 import eu.kanade.tachiyomi.source.model.MangasPage;
@@ -43,7 +43,7 @@ import okhttp3.Response;
 
 /**
  * Worker process that runs Android/JVM extension jars (plain JVM class files from the extension
- * repository's jarUrl) against the Java shim of Mihon's source-api and prints JSON results.
+ * repository's jarUrl) against the Java shim of Mikeyomi's source-api and prints JSON results.
  *
  * <p>Two modes:
  * <ul>
@@ -140,7 +140,7 @@ public final class Main {
             System.exit(0);
         } catch (Throwable error) {
             System.err.println("ERROR: " + rootCause(error));
-            if (System.getenv("MIHON_BRIDGE_DEBUG") != null) {
+            if (System.getenv("MIKEYOMI_BRIDGE_DEBUG") != null) {
                 error.printStackTrace();
             }
             System.exit(1);
@@ -203,7 +203,7 @@ public final class Main {
                 }
                 protocol.println("{\"id\":" + idRaw + ",\"ok\":true,\"result\":" + result + "}");
             } catch (Throwable error) {
-                if (System.getenv("MIHON_BRIDGE_DEBUG") != null) {
+                if (System.getenv("MIKEYOMI_BRIDGE_DEBUG") != null) {
                     error.printStackTrace();
                 }
                 protocol.println("{\"id\":" + idRaw + ",\"ok\":false,\"error\":"
@@ -331,7 +331,7 @@ public final class Main {
                 continue;
             }
             SChapter chapter = (SChapter) item;
-            if (count == 0 && System.getenv("MIHON_BRIDGE_DEBUG") != null) {
+            if (count == 0 && System.getenv("MIKEYOMI_BRIDGE_DEBUG") != null) {
                 System.err.println("[bridge] chapter class: " + chapter.getClass().getName());
                 for (Method m : chapter.getClass().getMethods()) {
                     if (m.getParameterCount() == 0 && m.getName().startsWith("get")) {
@@ -359,7 +359,7 @@ public final class Main {
     private static String pagesJson(String jarPath, int index, String chapterUrl, String chapterName) throws Throwable {
         CachedJar cached = jarAt(jarPath);
         List<Page> pages = pagesOf(cached, index, chapterUrl, chapterName);
-        if (System.getenv("MIHON_BRIDGE_DEBUG") != null && !pages.isEmpty()) {
+        if (System.getenv("MIKEYOMI_BRIDGE_DEBUG") != null && !pages.isEmpty()) {
             System.err.println("[bridge] first page.url=" + pages.get(0).getUrl()
                     + " imageUrl=" + pages.get(0).getImageUrl());
         }

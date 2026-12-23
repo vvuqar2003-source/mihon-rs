@@ -67,11 +67,11 @@ jobs:
           TAG="${{ github.event.inputs.tag }}"
           if [ -z "$TAG" ]; then TAG="v0.3.1"; fi
           VER="${TAG#v}"
-          curl -fL --retry 3 --retry-delay 2 -o /tmp/mihon-rs-windows.zip \
-            "https://github.com/vvuqar2003-source/mihon-rs/releases/download/${TAG}/mihon-rs-windows-x64-${VER}.zip"
-          mkdir -p /tmp/mihon-rs-win
-          unzip -q /tmp/mihon-rs-windows.zip 'mihon-rs-windows-x64/models/*' -d /tmp/mihon-rs-win
-          cp -r /tmp/mihon-rs-win/mihon-rs-windows-x64/models ./models
+          curl -fL --retry 3 --retry-delay 2 -o /tmp/mikeyomi-windows.zip \
+            "https://github.com/vvuqar2003-source/mikeyomi/releases/download/${TAG}/mikeyomi-windows-x64-${VER}.zip"
+          mkdir -p /tmp/mikeyomi-win
+          unzip -q /tmp/mikeyomi-windows.zip 'mikeyomi-windows-x64/models/*' -d /tmp/mikeyomi-win
+          cp -r /tmp/mikeyomi-win/mikeyomi-windows-x64/models ./models
           find models -type f | sort
 
       - name: Build Rust release
@@ -80,9 +80,9 @@ jobs:
       - name: Package Linux x64 archive
         run: |
           set -euo pipefail
-          python3 packaging/package_linux.py --binary target/release/mihon-rs --jre-from bridge/jre --skip-bridge-populate
-          ls -lh dist/mihon-rs-linux-x64-*
-          cat dist/mihon-rs-linux-x64-0.3.1-SHA256SUMS.txt
+          python3 packaging/package_linux.py --binary target/release/mikeyomi --jre-from bridge/jre --skip-bridge-populate
+          ls -lh dist/mikeyomi-linux-x64-*
+          cat dist/mikeyomi-linux-x64-0.3.1-SHA256SUMS.txt
 
       - name: Upload assets to GitHub Release
         env:
@@ -92,15 +92,15 @@ jobs:
           set -euo pipefail
           if [ -z "${TAG:-}" ]; then TAG="v0.3.1"; fi
           gh release upload "$TAG" \
-            dist/mihon-rs-linux-x64-0.3.1.tar.gz \
-            dist/mihon-rs-linux-x64-0.3.1-SHA256SUMS.txt \
+            dist/mikeyomi-linux-x64-0.3.1.tar.gz \
+            dist/mikeyomi-linux-x64-0.3.1-SHA256SUMS.txt \
             --clobber
 
       - name: Upload workflow artifact (backup)
         uses: actions/upload-artifact@v4
         with:
-          name: mihon-rs-linux-x64-0.3.1
+          name: mikeyomi-linux-x64-0.3.1
           path: |
-            dist/mihon-rs-linux-x64-0.3.1.tar.gz
-            dist/mihon-rs-linux-x64-0.3.1-SHA256SUMS.txt
+            dist/mikeyomi-linux-x64-0.3.1.tar.gz
+            dist/mikeyomi-linux-x64-0.3.1-SHA256SUMS.txt
           if-no-files-found: error

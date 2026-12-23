@@ -11,9 +11,9 @@ Git ve bir GitHub hesabı gerekir. Proje klasöründe PowerShell açın:
 git init
 git add .
 git status
-git commit -m "mihon-rs v0.3.1"
+git commit -m "Mikeyomi v0.3.1"
 git branch -M main
-git remote add origin https://github.com/KULLANICI/mihon-rs.git
+git remote add origin https://github.com/KULLANICI/mikeyomi.git
 git push -u origin main
 ```
 
@@ -44,16 +44,16 @@ powershell -ExecutionPolicy Bypass -File .\package_release.ps1
 - Varsayılan sürüm `0.3.1`'dir; farklı sürüm için: `-Version 0.3.2`
 - Sadece yeniden paketlemek (derlemeden): `-SkipBuild`
 - Sonuçlar `dist/` klasörüne yazılır:
-  - `dist\mihon-rs-windows-x64-0.3.1.zip` (~350-400 MB)
-  - `dist\mihon-rs-windows-x64-0.3.1-SHA256SUMS.txt`
+  - `dist\mikeyomi-windows-x64-0.3.1.zip` (~350-400 MB)
+  - `dist\mikeyomi-windows-x64-0.3.1-SHA256SUMS.txt`
 - Script derleme için `cargo build --release` çalıştırır; kuruluysa GNU/MinGW araç zincirini, değilse
-  varsayılan (ör. MSVC) toolchain'i kullanır. `target/release/mihon-rs.exe` pakete girer.
+  varsayılan (ör. MSVC) toolchain'i kullanır. `target/release/mikeyomi.exe` pakete girer.
 
 ZIP içeriği:
 
 ```text
-mihon-rs-windows-x64/
-  mihon-rs.exe
+mikeyomi-windows-x64/
+  mikeyomi.exe
   DirectML.dll
   dxcompiler.dll
   dxil.dll
@@ -83,17 +83,17 @@ mihon-rs-windows-x64/
       libs/
 ```
 
-Linux arşivi (`dist/mihon-rs-linux-x64-0.3.1.tar.gz`) `packaging/package_linux.py` ile üretilir;
+Linux arşivi (`dist/mikeyomi-linux-x64-0.3.1.tar.gz`) `packaging/package_linux.py` ile üretilir;
 çeviri modelleri (`models/`) Linux arşivine de eklenir; Windows DLL'leri Linux arşivine girmez.
 
-Kullanıcı verileri (`%LOCALAPPDATA%\mihon-rs`), `library/`, indirilenler veya eklenti APK/JAR'ları
+Kullanıcı verileri (`%LOCALAPPDATA%\mikeyomi`), `library/`, indirilenler veya eklenti APK/JAR'ları
 ZIP'e ve repoya **girmez**.
 
 ## 3. GitHub Release yayınlama
 
 1. GitHub depo sayfasında **Releases → Draft a new release** seçin.
 2. **Choose a tag**: `v0.3.1` yazıp yeni etiket oluşturun.
-3. **Release title**: `mihon-rs v0.3.1 - Windows & Linux x64`
+3. **Release title**: `Mikeyomi v0.3.1 - Windows & Linux x64`
 4. **Describe this release** alanına kısa bir açıklama ekleyin (örnek aşağıda).
 5. `dist` klasöründeki `.zip` ve `-SHA256SUMS.txt` dosyalarını sürükleyip bırakın.
 6. **Publish release** deyin.
@@ -127,7 +127,7 @@ Ayrıntılar: `KURULUM.md` • Değişiklikler: `README.md` / `DEVAM.md`
 - JRE'nin `bridge/jre/legal/` klasörü ZIP'te korunur; JRE GPLv2 + Classpath Exception ile dağıtılır.
 - Üçüncü taraf manga eklentileri paketlenmez; kullanıcılar kendi depolarını ekler.
 - Exe imzasız olduğu için SmartScreen uyarısı normaldir; ileride kod imzalama sertifikası alırsanız
-  `mihon-rs.exe` dosyasını imzalayıp sonra ZIP'i yeniden üretin.
+  `mikeyomi.exe` dosyasını imzalayıp sonra ZIP'i yeniden üretin.
 
 ## English quick guide
 
@@ -136,9 +136,9 @@ Ayrıntılar: `KURULUM.md` • Değişiklikler: `README.md` / `DEVAM.md`
    ```powershell
    git init
    git add .
-   git commit -m "mihon-rs v0.3.1"
+   git commit -m "Mikeyomi v0.3.1"
    git branch -M main
-   git remote add origin https://github.com/YOUR_USER/mihon-rs.git
+   git remote add origin https://github.com/YOUR_USER/mikeyomi.git
    git push -u origin main
    ```
 
@@ -149,9 +149,9 @@ Ayrıntılar: `KURULUM.md` • Değişiklikler: `README.md` / `DEVAM.md`
    ```
 
 3. On GitHub open **Releases → Draft a new release**, create tag `v0.3.1`, and upload both files
-   from `dist/` (`mihon-rs-windows-x64-0.3.1.zip` and `-SHA256SUMS.txt`). Use `RELEASE_NOTES.md` as
+   from `dist/` (`mikeyomi-windows-x64-0.3.1.zip` and `-SHA256SUMS.txt`). Use `RELEASE_NOTES.md` as
    the release description (English + Turkish notes are included).
 
 The repository contains source code and license/notice files only. The release ZIP contains the
 executable, docs and the runtime under `bridge/`. Never commit `target/`, `*.exe`, `dist/`,
-`bridge/jre/`, the Suwayomi runtime JAR, or `%LOCALAPPDATA%\mihon-rs` user data.
+`bridge/jre/`, the Suwayomi runtime JAR, or `%LOCALAPPDATA%\mikeyomi` user data.

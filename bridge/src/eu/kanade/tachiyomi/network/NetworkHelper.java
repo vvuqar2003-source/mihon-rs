@@ -69,8 +69,8 @@ public class NetworkHelper {
                     }
                     return response;
                 });
-        if (System.getenv("MIHON_BRIDGE_DEBUG") != null) {
-            // Diagnostics: MIHON_BRIDGE_DEBUG=1 + MIHON_BRIDGE_LOG=1 prints every bridge HTTP call.
+        if (System.getenv("MIKEYOMI_BRIDGE_DEBUG") != null) {
+            // Diagnostics: MIKEYOMI_BRIDGE_DEBUG=1 + MIKEYOMI_BRIDGE_LOG=1 prints every bridge HTTP call.
             builder.addInterceptor(chain -> {
                 okhttp3.Request request = chain.request();
                 long started = System.nanoTime();

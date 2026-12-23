@@ -1,4 +1,4 @@
-# DEVAM.md — mihon-rs devir teslim notu
+# DEVAM.md — mikeyomi devir teslim notu
 
 Tarih: 19 Aralık 2026 · Durum: çalışan prototip (yerel kütüphane + online kaynaklar + Keiyoushi APK/JAR eklentileri; kalıcı JVM worker; captcha; öneriler, CBZ indirmeler, LTR/RTL/Webtoon okuma + ölçekleme, dil menüsü, Göz At genel arama, toplu indirme/iptal/silme)
 
@@ -10,14 +10,14 @@ yeni makinede nasıl kurulur, neler test edildi, neler eksik.
 ## 0. En son durum (19 Ara 2026, sabaha karşı)
 
 ### 0.1 Etkileşimli Cloudflare Turnstile captcha artık uçtan uca çalışıyor
-Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi içinde** çözülüyor; ek pencere/uygulama açılmıyor.
+Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mikeyomi penceresi içinde** çözülüyor; ek pencere/uygulama açılmıyor.
 
 - **Neden CEF yetmedi:** Gömülü kcef WebView'i penceresiz/offscreen bir Chromium; UA'sı Chrome dese de client-hint markaları yalnız `Chromium`
   (Google Chrome yok) ve ortam headless gibi skorlanıyor. Turnstile etkileşimli kutucuk gösteriyor, tıklama hep `600010` ("Challenge not solved")
   veriyor. Aynı makinede/aynı ağda gerçek bir Chromium tarayıcı (Brave/Edge/Chrome) aynı sitekey'i otomatik geçiyor.
 - **Çözüm (`RealBrowserCaptcha.java` + `CaptchaOverlay.java`):** `keiyoushi.c.a` "show" dediğinde Java worker makinede kurulu bir Chromium tabanlı
-  tarayıcıyı (sırayla Edge → Chrome → Brave → Chromium; `MIHON_CAPTCHA_BROWSER` ile ezilebilir) **görünmez yardımcı** olarak başlatır:
-  - Geçici profil (`%TEMP%\mihon-captcha-browser-*`), sabit bir boş `--remote-debugging-port=<port>` (önemli: `port=0`/DevToolsActivePort
+  tarayıcıyı (sırayla Edge → Chrome → Brave → Chromium; `MIKEYOMI_CAPTCHA_BROWSER` ile ezilebilir) **görünmez yardımcı** olarak başlatır:
+  - Geçici profil (`%TEMP%\mikeyomi-captcha-browser-*`), sabit bir boş `--remote-debugging-port=<port>` (önemli: `port=0`/DevToolsActivePort
     modu Turnstile'ı bozuyordu), offscreen `--window-position=-2400,-2400`, `--disable-backgrounding-occluded-windows`,
     `--disable-renderer-backgrounding`, `--disable-features=CalculateNativeWinOcclusion`.
   - JNA `User32` ile pencere `WS_EX_TOOLWINDOW` yapılır (görev çubuğu/Alt-Tab'da görünmez), ekran dışında tutulur.
@@ -29,8 +29,8 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
   - Token (veya hata kodu) alınınca tarayıcı süreç ağacı öldürülür + profil silinir; sonuç CEF sayfasındaki `window.turnstileBridge.postMessage('token:…')`
     çağrısıyla TachiyomiX'in mevcut akışına verilir → `/api/chapters/challenge` (POST, 200) → `/manifest` (200) → sayfa URL'leri.
   - Kullanıcı İptal/Esc derse `cancel` komutu `cancelHook`'u tetikler, tarayıcı temizlenir; Java kapanış hook'u da artık süreç+profili temizler.
-- **İlgili dosyalar:** `src/captcha.rs` (Rust overlay; artık Mihon M3 görünümünde, otomatik çözüm sırasında "Doğrulama hazırlanıyor..." gösterir),
-  `bridge/suwayomi-src/mihonbridge/RealBrowserCaptcha.java`, `CaptchaOverlay.java`, `ExtensionClassLoader.java`,
+- **İlgili dosyalar:** `src/captcha.rs` (Rust overlay; artık Mikeyomi M3 görünümünde, otomatik çözüm sırasında "Doğrulama hazırlanıyor..." gösterir),
+  `bridge/suwayomi-src/mikeyomibridge/RealBrowserCaptcha.java`, `CaptchaOverlay.java`, `ExtensionClassLoader.java`,
   `bridge/suwayomi-overlay-src/keiyoushi/c/a.java`, `bridge/suwayomi-patch/JarPatch.java`.
 - **Sınıf yükleme notu:** TachiyomiX'in overlay denetleyicisinin gerçek adı `keiyoushi.c.a`'dır (CFR bunu `a_0` diye göstermişti).
   `ExtensionClassLoader` jar'dan `a_0`yı tanımlamadan (ASM ile bytecode API'sine bakarak) `keiyoushi.c.a` isteğini ayrı bir
@@ -39,13 +39,13 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
 - **CEF yaması:** `KcefWebViewProvider.stopLoading()` jar'da `browser` null iken NPE atıp TachiyomiX'in `finally` bloğundaki asıl hatayı
   maskeliyordu; `build_suwayomi.cmd` bunu `JarPatch` (ASM) ile `suwayomi-classes` altına no-op shadow olarak yazar.
 - **Doğrulama:** Köprü build ✅; `test.cmd` **34/34** ✅; `/chapters/challenge` 200 → `/manifest` 200 → 47 KB sayfa JSON ✅.
-  GUI (release `mihon-rs.exe`) ile Göz At → Gölge Bahçesi → "solo" → Yalnız Yükseliş: Ragnarok → Bölüm 1 → captcha overlay pencerede göründü,
+  GUI (release `mikeyomi.exe`) ile Göz At → Gölge Bahçesi → "solo" → Yalnız Yükseliş: Ragnarok → Bölüm 1 → captcha overlay pencerede göründü,
   otomatik çözüldü, 1/170 sayfa yüklendi ✅. Çıkış sonrası `java`, `cef_server`, `jcef_helper`, test `brave` süreci ve geçici profil **0**.
   Not: Başarılı challenge sonrası Suwayomi'nin `%LOCALAPPDATA%\Tachidesk\settings\cookie_store.xml` içindeki `golgebahcesi.com` çerezleri
   bir süre manifest'i doğrudan 200 döndürebilir (testte bu çerezler silinerek challenge yeniden tetiklendi).
 
-### 0.2 GUI, Mihon (Tachiyomi) Material 3 tasarımına taşındı
-- **Tema/renkler:** Mihon'un varsayılan `TachiyomiColorScheme` koyu **ve** açık şemaları (`src/ui_theme.rs`); Ayarlar → "Koyu tema"
+### 0.2 GUI, Mikeyomi (Tachiyomi) Material 3 tasarımına taşındı
+- **Tema/renkler:** Mikeyomi'un varsayılan `TachiyomiColorScheme` koyu **ve** açık şemaları (`src/ui_theme.rs`); Ayarlar → "Koyu tema"
   anahtarı canlı değiştirir. Yazı tipi Segoe UI (Windows), elle çizilmiş Material ikonları, M3 buton/çip/switch/arama alanı/badge'ler.
 - **Gezinme:** Alt M3 navigasyon çubuğu — Kütüphane, Güncellemeler, Geçmiş, Göz At, Daha Fazla (seçili öğede pill gösterge; detay/okuyucu/alt sayfalarda gizlenir).
 - **Kütüphane:** Top app bar (arama/sıralama/yenile), arama alanı, uyarlanabilir kapak ızgarası (2:3 kapak, yuvarlatılmış köşe, bölüm sayısı badge'i,
@@ -56,21 +56,21 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
   Online mangalarda kapak URL'si arka planda indirilir, bölümler yüklenirken durum gösterilir.
 - **Okuyucu:** Tam ekran koyu zemin; üst çubuk (geri, bölüm + manga adı, sayfa sayacı, kapat), alt çubuk (Önceki bölüm / Ekran-Genişlik (F) /
   Sonraki bölüm), sayfa ortalanmış; kenar tıklamaları ve tuşlar (←/→, PgUp/PgDn/Space, P/N, Home/End, F, Esc çıkış) korunur.
-- **Güncellemeler:** Mihon tarzı boş durum ("Güncelleme yok") + kitaplığı yenile; çevrimiçi takip henüz yok.
+- **Güncellemeler:** Mikeyomi tarzı boş durum ("Güncelleme yok") + kitaplığı yenile; çevrimiçi takip henüz yok.
 - **Geçmiş:** `progress.tsv` kayıtlarından son okunanlar (kapak, manga, bölüm, sayfa x/y, "az önce / dk önce / dün"), tıklayınca detay.
 - **Göz At:** Kaynak listesi (APK/Script rozetleri, dil dairesi, NSFW etiketi, hover, yenile) → kaynak ekranı (geri, arama alanı + "Ara",
   Enter ile arama, kapak ızgarası sonuçları, yükleniyor/hata/boş durumlar) → online manga detayı.
-- **Daha Fazla:** Mihon logo kartı + Uzantılar, Kaynaklar, Ayarlar, Hakkında. **Uzantılar** artık iki panelli: solda depolar (kaldır/ekle/Keiyoushi)
+- **Daha Fazla:** Mikeyomi logo kartı + Uzantılar, Kaynaklar, Ayarlar, Hakkında. **Uzantılar** artık iki panelli: solda depolar (kaldır/ekle/Keiyoushi)
   ve script uzantıları (kur/kaldır/yenile), sağda canlı arama + NSFW switch'i + katalog (Yükle/Güncelle/Kaldır). **Ayarlar:** koyu/açık tema,
   NSFW kaynakları, kitaplık klasörü + yeniden tarama. **Hakkında:** sürüm, açıklama, lisans/atıf listesi.
 - **Pencere:** Varsayılan 1000×600 mantıksal nokta, (20,10) konumu, min 760×480; 125% DPI ekranlarda da tam sığar.
 - **Eski `Library > Local/Online` ve sol panel kaldırıldı**; yerel kitaplık Kütüphane'de, online arama Göz At'ta, eklenti yönetimi Daha Fazla > Uzantılar'dadır.
-- **Testler:** `cargo build`/`build.cmd` ✅ (release `mihon-rs.exe` 12.228.608 bayt, 05:42), `test.cmd` **34/34** ✅. GUI ekranları gerçek fare
+- **Testler:** `cargo build`/`build.cmd` ✅ (release `mikeyomi.exe` 12.228.608 bayt, 05:42), `test.cmd` **34/34** ✅. GUI ekranları gerçek fare
   tıklamaları + `PrintWindow` ekran görüntüleriyle tek tek doğrulandı (Kütüphane, detay, okuyucu, Geçmiş, Güncellemeler, Göz At, kaynak arama,
   online detay, Daha Fazla, Uzantılar, Ayarlar koyu/açık, Hakkında). Release exe ile Göz At → Gölge → "solo" → Ragnarok → Bölüm 1 → captcha → 1/170 sayfa uçtan uca doğrulandı.
 
 ### 0.3 Bilinen sınırlar / sonraki adımlar
-- Captcha çözümü makinede kurulu Chromium tabanlı bir tarayıcıya (Edge/Chrome/Brave; bu makinede Brave) ihtiyaç duyar; `MIHON_CAPTCHA_BROWSER`
+- Captcha çözümü makinede kurulu Chromium tabanlı bir tarayıcıya (Edge/Chrome/Brave; bu makinede Brave) ihtiyaç duyar; `MIKEYOMI_CAPTCHA_BROWSER`
   ile yol verilebilir. Tarayıcı yoksa TachiyomiX'e `unsupported` hatası iletilir.
 - Turnstile bu ortamda görünmez challenge'ı otomatik geçiyor; yine de etkileşim isterse overlay kareleri gösterir ve CDP fare tıklaması iletir.
 - Güncellemeler sekmesi yalnızca boş durum gösterir (online mangalar kitaplığa kalıcı eklenmiyor); yedekleme, takip, EPUB, rar/7z yok. Çevrimdışı indirme yöneticisi 0.4'te eklendi.
@@ -80,7 +80,7 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
 ### 0.4 Önerilenler, indirmeler, okuma modları ve dil filtreleri (19 Ara 2026)
 
 - **Önerilenler / Son Güncellemeler (Göz At):**
-  - `bridge/suwayomi-src/mihonbridge/SuwayomiMain.java`: `CatalogueSource.getPopularManga(page, cont)` ve `getLatestUpdates(page, cont)`
+  - `bridge/suwayomi-src/mikeyomibridge/SuwayomiMain.java`: `CatalogueSource.getPopularManga(page, cont)` ve `getLatestUpdates(page, cont)`
     `runSuspend` + `withLoader` ile çağrılıp `mangasPageJson` ile JSON'a çevrilir; CLI `popular`/`latest` ve `--server` RPC komutları eklendi.
   - `src/apk_bridge.rs`: `popular(jar, index, page)` / `latest(jar, index, page)` (ortak `parse_manga_list`).
   - `src/gui.rs`: bir kaynağa girilince **Önerilenler** (sayfa 1) otomatik yüklenir; **Önerilenler** / **Son Güncellemeler** çipleri, arama yapılınca
@@ -96,7 +96,7 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
     (NSFW kapalıyken NSFW uzantılar sayılmaz), `ext_lang` katalog filtresine ve özet satırına yansır; seçili dil katalogdan kaybolursa sıfırlanır.
     Çipler yatay kaydırılabilir; katalog özetiyle liste arasına boşluk eklendi.
 - **İndirmeler (`src/downloads.rs` + `src/gui.rs`):**
-  - Yeni modül `src/downloads.rs` (`lib.rs`'e eklendi): `downloads_root()` = `%LOCALAPPDATA%\mihon-rs\downloads`; Windows'ta dosya adında yasak
+  - Yeni modül `src/downloads.rs` (`lib.rs`'e eklendi): `downloads_root()` = `%LOCALAPPDATA%\mikeyomi\downloads`; Windows'ta dosya adında yasak
     karakterler (`<>:"/\|?*%`, kontrol karakterleri) `encode_name` ile `%XX` kodlanır, `decode_name` geri çevirir; `chapter_path` =
     `downloads\<manga>\<bölüm>.cbz`; `write_cbz` sayfaları sıralı `001.jpg/png/webp/gif` olarak `.cbz.part` → atomik rename ile yazar;
     `scan` açılışta indirilenleri bulur; `remove_download` dosyayı ve boşalan manga klasörünü siler; 2 birim testi (`test.cmd` 36/36).
@@ -120,7 +120,7 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
   "Depo eklenemedi/Kurulum başarısız/…", "Arama için bir manga adı yazın.", "Görsel çözülemedi" vb.).
 - **Doğrulama:**
   - `bridge\build_suwayomi.cmd` ✅; `cargo build` ✅; `test.cmd` **36/36** ✅ (2 yeni `downloads` testi); `build.cmd` ✅ →
-    `mihon-rs.exe` **12.644.864 bayt** (19.12.2026 11:49:28).
+    `mikeyomi.exe` **12.644.864 bayt** (19.12.2026 11:49:28).
   - Debug + release exe ile gerçek tıklamalarla (PrintWindow ekran görüntüleri):
     - Göz At: dil çipleri (Tümü 67 / TR 4 …) → TR filtresi 4 kaynak; Gölge Bahçesi açılınca **Önerilenler** otomatik geldi (kapaklar dahil);
       **Son Güncellemeler** farklı liste; **Daha fazla** tıklanınca "Yükleniyor..." → sayfa 2 sonuçları eklendi; "solo" araması → sonuç → online detay
@@ -136,9 +136,9 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
       ilerleme güncellendi (3/99); Webtoon'da Ekran (F) pasif.
     - Uzantılar: Dil çipleri (Tümü 1734 / TR 98 / EN 482 / ALL 192 / AR 62 …), TR seçilince "TR • 98 uzantı • 5 yüklü" ve Türkçe uzantılar.
     - Release exe ile Göz At → TR → Gölge Bahçesi → Önerilenler otomatik yükleme ayrıca doğrulandı.
-  - Test sonrası uygulama kapatıldı; `mihon-rs`, `java`, `cef_server`, `jcef_helper` süreçleri **0**, captcha profil klasörü yok. Test indirmeleri
-    `%LOCALAPPDATA%\mihon-rs\downloads` altında bırakıldı (Yalnız Yükseliş Bölüm 75/76, Mutlak Geri Dönüş Bölüm 131; arayüzden silinebilir).
-  - Otomasyon notu: OpenCode penceresi öne gelince test penceresini örtüyor/küçültüyordu; `%TEMP%\mihon-gui\click2.ps1` pencereyi önce
+  - Test sonrası uygulama kapatıldı; `mikeyomi`, `java`, `cef_server`, `jcef_helper` süreçleri **0**, captcha profil klasörü yok. Test indirmeleri
+    `%LOCALAPPDATA%\mikeyomi\downloads` altında bırakıldı (Yalnız Yükseliş Bölüm 75/76, Mutlak Geri Dönüş Bölüm 131; arayüzden silinebilir).
+  - Otomasyon notu: OpenCode penceresi öne gelince test penceresini örtüyor/küçültüyordu; `%TEMP%\mikeyomi-gui\click2.ps1` pencereyi önce
     `ShowWindow(SW_RESTORE)` + `HWND_TOPMOST` yapıp tıklıyor. Aynı piksele ~1 sn içinde ikinci tıklama çift tık sayılabildiğinden ardışık
     geri tıklamalarında koordinat hafif değiştirilmeli.
 
@@ -180,20 +180,20 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
   "Tüm indirilenleri sil" onayı verir (kayıt sayısı + tüm CBZ'ler diskten kaldırılır, hata kayıtları temizlenir). Başarısız satırların çöp
   kutusu yalnız hata kaydını temizler. Test: Ragnarok Bölüm 74 silme onayıyla diskten silindi (liste 5→4); "Tümünü sil" diyaloğunda Vazgeç
   dosyalara dokunmadı.
-- **Arka plan test altyapısı (kullanıcının ekranını rahatsız etmeden):** `MIHON_RS_TEST_OFFSCREEN` ortam değişkeni pencereyi `(-3000,-3000)`
+- **Arka plan test altyapısı (kullanıcının ekranını rahatsız etmeden):** `MIKEYOMI_TEST_OFFSCREEN` ortam değişkeni pencereyi `(-3000,-3000)`
   konumunda, aktif olmadan ve görev çubuğunda görünmeden açar (normal çalıştırmada etkisizdir).
-  `%TEMP%\mihon-gui\bgclick.ps1`, `bgtype.ps1`, `bgkey.ps1`, `bgwheel.ps1`: UI thread'i yalnızca birkaç mikrosaniye askıya alıp `PostMessage`
+  `%TEMP%\mikeyomi-gui\bgclick.ps1`, `bgtype.ps1`, `bgkey.ps1`, `bgwheel.ps1`: UI thread'i yalnızca birkaç mikrosaniye askıya alıp `PostMessage`
   ile move+down+up / WM_KEYDOWN+WM_CHAR+WM_KEYUP / wheel mesajlarını kuyruğa koyar; gerçek imleç hareket etmez, ön plan penceresi değişmez.
   (Gerçek imleç pencerede olmadığından winit'in `WM_MOUSELEAVE`'i araya girmesin diye askıya alma şart; aynı koordinata ardışık tıklamada
   küçük rastgele jitter kullanılır.) Ekran görüntüleri `capture_window2.ps1` (PrintWindow) ile alındı; `SetCursorPos`/`mouse_event`/
   `SetForegroundWindow` kullanılmadı.
 - **Doğrulama:** `test.cmd` **38/38** ✅ (yeni: `gui::tests::language_display_names_and_codes`,
-  `gui::tests::global_search_selection_by_language_and_all`); `build.cmd` ✅ → `mihon-rs.exe` **12.758.016 bayt** (19.12.2026 12:36:54).
+  `gui::tests::global_search_selection_by_language_and_all`); `build.cmd` ✅ → `mikeyomi.exe` **12.758.016 bayt** (19.12.2026 12:36:54).
   Görünmez/offscreen release exe ile doğrulananlar: dil menüsü açma, kaydırma, Almanca seçme (liste 1 kaynağa filtreledi), TR seçili
   "solo" aramasını Enter ile başlatma, Tümü genel arama, sonuç → detay → geri, toplu indirme diyaloğu ve `İptal`, 5'li toplu indirme (önceki
   turda), aktif kart `İptal`, silme onayı / dosya silme / Vazgeç, Webtoon %80→%70→%85. Yanlışlıkla başlayan Gölgelerdeki Hükümdar toplu
-  indirmesi uygulama kapatılıp geçici CBZ'ler silinerek temizlendi; `%LOCALAPPDATA%\mihon-rs\downloads` altında yalnızca önceki 4 dosya
-  kaldı (Görünüşçülük Bölüm 1, Mutlak Geri Dönüş Bölüm 131, Yalnız Yükseliş Bölüm 75/76). Çıkış sonrası `mihon-rs`/`java`/`cef_server`/
+  indirmesi uygulama kapatılıp geçici CBZ'ler silinerek temizlendi; `%LOCALAPPDATA%\mikeyomi\downloads` altında yalnızca önceki 4 dosya
+  kaldı (Görünüşçülük Bölüm 1, Mutlak Geri Dönüş Bölüm 131, Yalnız Yükseliş Bölüm 75/76). Çıkış sonrası `mikeyomi`/`java`/`cef_server`/
   `jcef_helper` süreçleri 0, captcha profili yok.
 - **Not:** MangaDex örnek Rhai script'inin `pages()` çağrısı "Solo-Dun" bölümünde boş liste döndürdü; indirme "Bu bölümde sayfa bulunamadı"
   hatasıyla başarısız listesine düştü (manga detayında da bölüm yoktu); örnek scriptin güncel MangaDex API'sine uyarlanması ayrı iş.
@@ -206,9 +206,9 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
   `include_bytes!("../assets/icon.png")`; exe dosya ikonu `assets/app.rc` + `build.rs` (Windows SDK `rc.exe` bulunup `/fo OUT_DIR/app_icon.res`
   üretilir, `cargo:rustc-link-arg-bins` ile bağlanır; GNU için `windres` yolu var). Debug exe'de `ExtractAssociatedIcon` 32×32 ikon doğruladı.
   Daha Fazla kartı ve Hakkında ekranı `MenuBook` dairesi yerine `app_logo()` (tembel çözülen `TextureHandle`) kullanır; Daha Fazla başlığı
-  "mihon-rs" oldu, Hakkında metin ve lisanslardan CEF/KCEF satırı çıkarıldı. Offscreen ekran görüntüsünde başlık çubuğu ikonu ve kart logosu doğrulandı.
+  "mikeyomi" oldu, Hakkında metin ve lisanslardan CEF/KCEF satırı çıkarıldı. Offscreen ekran görüntüsünde başlık çubuğu ikonu ve kart logosu doğrulandı.
 - **CEF tamamen kaldırıldı (captcha):**
-  - Yeni `bridge/suwayomi-src/mihonbridge/LightWebViewProvider.java`: `WebViewProvider` için `java.lang.reflect.Proxy`; `init` / `getSettings`
+  - Yeni `bridge/suwayomi-src/mikeyomibridge/LightWebViewProvider.java`: `WebViewProvider` için `java.lang.reflect.Proxy`; `init` / `getSettings`
     (`KcefWebSettings`) / `addJavascriptInterface` / `removeJavascriptInterface` / `loadDataWithBaseURL` / `loadData` / `loadUrl` /
     `setWebViewClient` / `setWebChromeClient` / `evaluateJavaScript` (callback'e null) destekler, kalan metodlara güvenli varsayılan döner.
     `loadDataWithBaseURL`: HTML'i `urlHttpMapping`'e yazar; içinde `turnstile` + `sitekey` varsa `CaptchaOverlay.setProvider(this)` ve
@@ -235,16 +235,16 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
     denemesi yalnız 1-2 MB daha düşürdü, OOM riski için `-Xmx48m` seçildi.
   - `SuwayomiMain` `--server` protokolüne `gc` komutu eklendi (`System.gc()` + 20 ms); `apk_bridge::trim_worker_heap()` liste/arama/popüler/son
     güncellemeler/bölümler/sayfalar yanıtlarından sonra çağrılır (sayfa görseli indirmede çağrılmaz).
-  - **Kaynak listesi önbelleği:** `%LOCALAPPDATA%\mihon-rs\source_cache\<paket>.tsv` (ilk satır `paket\tversion_code`, sonraki satırlar
+  - **Kaynak listesi önbelleği:** `%LOCALAPPDATA%\mikeyomi\source_cache\<paket>.tsv` (ilk satır `paket\tversion_code`, sonraki satırlar
     `paket\tindex\tname\tlang\tbase_url\tid`; alanlardaki sekme/satır sonu boşluğa çevrilir). `apk_bridge::load_source_cache/save_source_cache_entry/
     remove_source_cache_entry`. `ReaderApp::new` sürüm kodu eşleşen kayıtları `apk_sources`'a yükler, `refresh_apk_sources` çağrılmaz; Göz At
     ekranı açılınca yalnız önbellekte olmayan paketler için `refresh_apk_sources(ctx)` çalışır (önbellek varsa JVM başlamaz). `ApkListed` başarılı
     sonucu önbelleğe yazar; `Uninstalled` önbellekten siler; `Installed` paketin eski kaydını silip yeniden listeler; Göz At yenile düğmesi
     `apk_sources`'ı temizleyip JVM'den tazeler. Test: ilk açılışta 10 eklenti listelenip 10 önbellek dosyası oluştu; ikinci açılışta Göz At 72
-    kaynağı gösterdi ve `java.exe` hiç başlamadı (memtree yalnız mihon-rs + conhost).
+    kaynağı gösterdi ve `java.exe` hiç başlamadı (memtree yalnız mikeyomi + conhost).
   - **Boşta JVM kapatma:** `bridge_call` her çağrıda `LAST_ACTIVITY_MS` günceller ve `start_idle_monitor()` (3 sn'de bir kontrol) başlatır; son
-    çağrıdan itibaren `MIHON_BRIDGE_IDLE_SECS` (varsayılan 90 sn, 0 = kapalı) geçince `worker_slot().try_lock()` ile istek yokken worker'a
-    `shutdown` gönderilip 500 ms içinde çıkmazsa `Drop` ile öldürülür. Test (`MIHON_BRIDGE_IDLE_SECS=4`): MangaDex (TR) açılınca Java başladı
+    çağrıdan itibaren `MIKEYOMI_BRIDGE_IDLE_SECS` (varsayılan 90 sn, 0 = kapalı) geçince `worker_slot().try_lock()` ile istek yokken worker'a
+    `shutdown` gönderilip 500 ms içinde çıkmazsa `Drop` ile öldürülür. Test (`MIKEYOMI_BRIDGE_IDLE_SECS=4`): MangaDex (TR) açılınca Java başladı
     (Rust WS 95.5/Private 154 MB + Java WS 103.6/Private 92 MB), 8 sn boşta kalınca Java çıktı (yalnız Rust kaldı), ardından Gölge Bahçesi'ne
     girince worker şeffafça yeniden başlayıp önerileri yükledi.
 - **Rust bellek optimizasyonları:**
@@ -267,10 +267,10 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
   önerileri): Java WS 103-106 MB, private WS 84-86 MB, commit 92-105 MB. Kullanıcının eski açık örneği (PID 17504, eski exe): WS 385 MB /
   private WS 349 MB + Java 115 MB private WS / 271 MB commit + 3 `jcef_helper`. Not: RTSS (MSI Afterburner) overlay'i offscreen yakalamada
   sol üstte FPS satırı çizebiliyor; uygulamanın kendi arayüzü değil.
-- **Build notu:** Kullanıcının çalışan `mihon-rs.exe`'si (PID 17504) kök exe'yi kilitlediği için `build.cmd` başarısız kopyalamada yeni derlemeyi
-  `mihon-rs.new.exe` olarak yazar (build.cmd güncellendi); eski süreç kapatılınca `mihon-rs.new.exe` → `mihon-rs.exe` yapılabilir veya
+- **Build notu:** Kullanıcının çalışan `mikeyomi.exe`'si (PID 17504) kök exe'yi kilitlediği için `build.cmd` başarısız kopyalamada yeni derlemeyi
+  `mikeyomi.new.exe` olarak yazar (build.cmd güncellendi); eski süreç kapatılınca `mikeyomi.new.exe` → `mikeyomi.exe` yapılabilir veya
   `build.cmd` yeniden çalıştırılabilir. Çalışan kullanıcı süreçlerine dokunulmadı.
-- **Testler:** `test.cmd` 38/38 ✅. Release `target\release\mihon-rs.exe` / `mihon-rs.new.exe` 8.658.944 bayt (13:26:51).
+- **Testler:** `test.cmd` 38/38 ✅. Release `target\release\mikeyomi.exe` / `mikeyomi.new.exe` 8.658.944 bayt (13:26:51).
 
 
 ### 0.7 Webtoon boşluksuz okuma, Geçmiş devam/silme, hızlı thumbnailler, Göz At'ta eklenti ekleme, ek bellek optimizasyonları (19 Ara 2026)
@@ -285,7 +285,7 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
 - **Geçmiş'ten devam etme (bölüm + sayfa):**
   - `Progress::remove/clear` eklendi; `progress.tsv` her sayfa/bölüm değişiminde zaten bölüm+sayfa+toplam+zaman yazıyor.
   - `MangaUi`'ye `online_url: Option<String>` eklendi (local/downloaded için None). `open_online_manga` artık `HistoryManga` kaydını
-    `%LOCALAPPDATA%\mihon-rs\history_meta.tsv`'ye yazar: manga adı, `source_id`, manga URL'si, yazar, kapak URL'si, açıklama, kaynak etiketi
+    `%LOCALAPPDATA%\mikeyomi\history_meta.tsv`'ye yazar: manga adı, `source_id`, manga URL'si, yazar, kapak URL'si, açıklama, kaynak etiketi
     (sekme/satır sonu temizlenir; `load_history_meta/save_history_meta`). `open_online_manga` içindeki bölüm çekme kodu `fetch_online_chapters`
     yardımcısına taşındı.
   - `resume_history_entry(ctx, manga, chapter, page)`: (1) yerel kütüphane mangası (`path` dolu, online değil) → `open_manga` + bölüm adıyla
@@ -306,7 +306,7 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
   - `extensions::agent()` havuzu güçlendirildi: `max_idle_connections(32)`, `max_idle_connections_per_host(10)`, bağlantı zaman aşımı 12 sn.
   - `request_cover` artık ağı/disk önbelleğini ve **görsel çözme + 240×360 küçültmeyi arka plan iş parçacığında** yapar; `ExtMsg::CoverLoaded`
     `Result<CoverBitmap { width, height, rgba }, String>` taşır, UI yalnız `ColorImage` + `load_texture` yapar.
-  - Disk önbelleği: `%LOCALAPPDATA%\mihon-rs\thumbs\<fnv1a64(key)>.img`; ilk indirmede 240×360 RGBA JPEG olarak yazılır, sonraki isteklerde
+  - Disk önbelleği: `%LOCALAPPDATA%\mikeyomi\thumbs\<fnv1a64(key)>.img`; ilk indirmede 240×360 RGBA JPEG olarak yazılır, sonraki isteklerde
     ağa çıkmadan okunur. Yerel `file:` kapaklar önbelleğe yazılmaz. Test: Gölge/MangaDex kapaklarıyla 30 dosya / 856 KB oluştu; Geçmiş
     kapakları da bu yoldan anında geldi.
 - **Eklenti ekleme Göz At'ta:** `browse_extensions_open: bool`. Göz At üst çubuğunda `Icon::Extension` (yapboz) düğmesi ve dil satırının
@@ -324,7 +324,7 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
   - Rust tarafı: `LAST_UI_ACTIVITY_MS` (giriş olayları, poll_extensions mesajları, kapak yüklemeleri dokunur) + `run()` içinde 5 sn'de bir
     kontrol eden iş parçacığı; 12 sn hareketsizlikte `SetProcessWorkingSetSize(GetCurrentProcess(), -1, -1)`. Uygulama yeniden olay alınca
     sayfalar tekrar yüklenir; 12 sn sonra tekrar kırpılır.
-  - Ölçüm (release `mihon-rs.exe` 8.744.448 bayt, 13:58:01):
+  - Ölçüm (release `mikeyomi.exe` 8.744.448 bayt, 13:58:01):
     - Açılış 3,5 sn: Rust WS 91,6 / WS-Private 58,2 / Commit 148,6 MB. 20 sn boşta (trim sonrası): WS 0,6 / WS-Private 0,3 MB, Commit 147,6 MB.
     - Göz At (önbellek) trim sonrası uyanınca: Rust WS 16,7 / WS-Private 11,4 MB. Gölge önerileri (çevrimiçi aktif): Rust WS 33,6 /
       WS-Private 25,4 MB (Commit 175 MB) + Java WS 100,3 / WS-Private 80,8 MB / Commit 85,5 MB → toplam private WS ~106 MB.
@@ -332,7 +332,7 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
       Java çıktı (`java gone: True`), Rust WS-Private 0,1 MB, Commit 174 MB; conhost dışında çocuk süreç yok.
     - Not: Görev Yöneticisi'nin ana "Bellek" sütunu etkin çalışma kümesini (private WS) gösterir; Ayrıntılar'daki "Commit size" hâlâ Rust için
       ~150 MB, Java açıkken ~85 MB görünür (commit edilmiş sanal bellek; fiziksel RAM baskısı altında sayfalanır).
-- **Diğer:** Release `mihon-rs.exe` kullanıcı eski uygulamayı kapatınca `build.cmd` ile köke kopyalandı (8.744.448 bayt); `mihon-rs.new.exe`
+- **Diğer:** Release `mikeyomi.exe` kullanıcı eski uygulamayı kapatınca `build.cmd` ile köke kopyalandı (8.744.448 bayt); `mikeyomi.new.exe`
   temizlendi. `test.cmd` **38/38** ✅. Arka plan testleri yine offscreen + `PostMessage` altyapısıyla yapıldı; kullanıcının süreçlerine
   dokunulmadı. Test sırasında oluşturulan Ragnarok Bölüm 74 geçmiş kaydı silme testiyle kaldırıldı; diğer geçmiş kayıtları korundu.
 
@@ -345,7 +345,7 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
     mangaları, online mangalar, indirilmiş-detay (`İndirilenler`) ve çevrimdışı kütüphane kayıtları için görünür; `in_library` her
     karede `manga_in_library(manga)` ile hesaplanır.
   - Yeni kalıcı veri: `LibraryManga { source_id, online_url, author, thumbnail, description, source_label, chapter_count }`,
-    `%LOCALAPPDATA%\mihon-rs\library.tsv` (8 TSV sütunu; `load_online_library/save_online_library`) ve yerel gizleme listesi
+    `%LOCALAPPDATA%\mikeyomi\library.tsv` (8 TSV sütunu; `load_online_library/save_online_library`) ve yerel gizleme listesi
     `library_hidden.tsv` (`load_hidden_local/save_hidden_local`). `ReaderApp` alanları: `online_library: HashMap<String, LibraryManga>`,
     `hidden_local: HashSet<String>`, `library_confirm: Option<usize>`.
   - `reload_library()` önce gizlenmemiş yerel klasörleri, ardından `online_library` kayıtlarını (ad sırasıyla, `chapters: None`,
@@ -400,7 +400,7 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
     toplu indirme diyaloğu: "İndirilebilecek 75 bölüm var", "İlk bölümden başlanır: Bölüm 1", "İlk 5 bölüm (5)", "İlk 10 bölüm (10)",
     "Tüm bölümler (75)". Test sırasında yanlışlıkla tetiklenen "Tüm bölümler" indirmesi de yeni sırayla **Bölüm 1**'i indirdi
     (`downloads/Tembel Hükümdarın Günceleri/Bölüm 1.cbz`, 35.303.942 bayt); bu test dosyası silindi, kuyruk uygulama kapatılınca iptal oldu.
-- **Test/derleme ve temizlik:** `test.cmd` **39/39** ✅. Release `build.cmd` ile derlenip köke kopyalandı: `mihon-rs.exe`
+- **Test/derleme ve temizlik:** `test.cmd` **39/39** ✅. Release `build.cmd` ile derlenip köke kopyalandı: `mikeyomi.exe`
   8.803.328 bayt (19.12.2026 14:24:12); release offscreen açılışta Java başlamadı, Test Manga detayında "Kütüphaneden sil" görüldü.
   Test sonrası `library.tsv` ve `library_hidden.tsv` (boş test dosyaları) silindi, `progress.tsv` orijinal içeriğine/timestamp'ine
   döndürüldü, indirmeler 5 orijinal CBZ'de kaldı, açık test süreci bırakılmadı.
@@ -428,7 +428,7 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
     `ETag`/`Last-Modified` doğrulayıcısı alınır. Probe 200 dönerse gövde zaten tüm dosyadır (`Probe::Full`), Range yoksa doğrudan
     dönülür; diğer durumlarda `fetch_full`'a düşülür.
   - `build_segments(total, connections)`: `MIN_SEGMENT_SIZE = 8 KiB`; parça sayısı `min(bağlantı, ceil(total/8KiB))`, dengeli `chunk`
-    boyutu ve `[start,end]` aralıkları. Parçalar `%LOCALAPPDATA%\mihon-rs\download_parts\<fnv1a64(url)>\` altında
+    boyutu ve `[start,end]` aralıkları. Parçalar `%LOCALAPPDATA%\mikeyomi\download_parts\<fnv1a64(url)>\` altında
     `meta.json` (`url,total,segments,validator`) + `part-XXX.bin` olarak tutulur. `meta_matches` + `valid_chunk` ile bitmiş parçalar
     atlanır (resume); eksik/bozuk parçalar silinip yeniden indirilir.
   - `download_segment`: `Range: bytes=start-end` isteği, 206 kontrolü, `Content-Range` başlangıç/bitiş doğrulaması, `.tmp` dosyasına
@@ -441,7 +441,7 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
     `server_without_range_support_falls_back_to_full_body`, `single_connection_uses_one_plain_get`; test sunucusu yerel `TcpListener`
     ile 206/200/416 yanıtları verir.
 - **Bölüm indirme staging + entegrasyon (`src/downloads.rs`, `src/gui.rs`):**
-  - `staging_root()` = `%LOCALAPPDATA%\mihon-rs\download_staging`; `prepare_staging(manga, chapter, pages)` sayfa listesini
+  - `staging_root()` = `%LOCALAPPDATA%\mikeyomi\download_staging`; `prepare_staging(manga, chapter, pages)` sayfa listesini
     `pages.json` olarak yazar, liste değiştiyse eski staging'i temizler; `save_staged_page` `.tmp` + rename ile atomik yazar;
     `staged_page_valid/staged_page_count` resume için sayılır; `write_cbz_from_staging` her sayfayı diskten açıp ilk 32 bayttan uzantı
     tahmin edip `CompressionMethod::Stored` CBZ'ye akıtır (sayfalar bellekte tutulmaz); `clear_staging` klasörü ve boş üst klasörü siler.
@@ -477,7 +477,7 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
     73'ten Bölüm 74'e, Sol ok (VK 37) Bölüm 73'e döndü. Test sonrası test `settings.tsv` silindi, `progress.tsv` orijinal içeriğine
     (Bölüm 73, sayfa 4/158) döndürüldü; kullanıcının 14:26'da oluşturduğu `library.tsv` (Tembel) ve `library_hidden.tsv`
     (Test Manga, The Gamer) korunarak dokunulmadı; boş `download_parts`/`download_staging` klasörleri temizlendi.
-- **Derleme:** `test.cmd` **47/47** ✅; `build.cmd` release `mihon-rs.exe` 8.882.176 bayt (19.12.2026 14:49:32) olarak köke kopyalandı;
+- **Derleme:** `test.cmd` **47/47** ✅; `build.cmd` release `mikeyomi.exe` 8.882.176 bayt (19.12.2026 14:49:32) olarak köke kopyalandı;
   release offscreen açılışta Java başlamadı, kullanıcının kütüphanesi (Tembel Hükümdarın Günceleri, 76) görüntülendi; açık süreç kalmadı.
 
 
@@ -500,7 +500,7 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
     gönderir; UI thread yalnızca `page_texture_from_bitmap` ile `ctx.load_texture` yapar. `load_page` (paged mod) yerel sayfaları da
     asenkron okur; `set_page_image` hazır `PageBitmap` alır. Böylece hızlı kaydırmada kare düşmeleri ve görünen sayfanın atılması biter.
   - Test: `gui::tests::progress_helpers_and_page_decode_flatten_alpha` (saydam satır kırpma + alfa harmanlama). Offscreen test profiliyle
-    (`%TEMP%\mihon-r7-profile`, ayrı `LOCALAPPDATA`) Tembel Bölüm 1 CBZ'si Webtoon %80'de S tuşu 1.4 sn basılı tutularak kaydırıldı;
+    (`%TEMP%\mikeyomi-r7-profile`, ayrı `LOCALAPPDATA`) Tembel Bölüm 1 CBZ'si Webtoon %80'de S tuşu 1.4 sn basılı tutularak kaydırıldı;
     `r8_wt_mid/after` ekran görüntülerinde sayfa görselleri düzgün göründü, siyah/placeholder alan kalmadı; ilk denemede `visible`
     koordinat hatası nedeniyle oluşan siyah ekran içerik koordinat imleciyle giderildi.
 - **Okundu/izlendi işareti düzeltmesi:**
@@ -523,10 +523,10 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
   `("İlk 4 bölüm", Some(4))` eklendi; sıra: İlk 2, İlk 4, İlk 5, İlk 10, Tüm bölümler. Offscreen test profilinde diyalog
   "İlk 2 bölüm (2)", "İlk 4 bölüm (4)", "İlk 5 bölüm (5)", "İlk 10 bölüm (10)", "Tüm bölümler (75)" ve "İlk bölümden başlanır: Bölüm 2"
     (Bölüm 1 indirilmiş olduğu için) gösterdi; Escape ile kapatıldı, indirme başlatılmadı.
-- **Derleme / süreç:** `test.cmd` **48/48** ✅. `build.cmd` release derledi (58.56 sn) ancak kullanıcının açık `mihon-rs.exe` süreci
-  (PID 2516) kök dosyayı kilitli tuttuğu için yeni sürüm `mihon-rs.new.exe` olarak kaydedildi (8.889.344 bayt, 19.12.2026 15:09:30);
-  `run.cmd` `mihon-rs.new.exe` varsa önce onu açacak şekilde güncellendi. Kullanıcı süreçlerine/penceresine müdahale edilmedi; tüm GUI
-  doğrulamaları ayrı geçici profille (`%TEMP%\mihon-r7-profile`) offscreen yapıldı ve profil silindi; gerçek `progress.tsv`,
+- **Derleme / süreç:** `test.cmd` **48/48** ✅. `build.cmd` release derledi (58.56 sn) ancak kullanıcının açık `mikeyomi.exe` süreci
+  (PID 2516) kök dosyayı kilitli tuttuğu için yeni sürüm `mikeyomi.new.exe` olarak kaydedildi (8.889.344 bayt, 19.12.2026 15:09:30);
+  `run.cmd` `mikeyomi.new.exe` varsa önce onu açacak şekilde güncellendi. Kullanıcı süreçlerine/penceresine müdahale edilmedi; tüm GUI
+  doğrulamaları ayrı geçici profille (`%TEMP%\mikeyomi-r7-profile`) offscreen yapıldı ve profil silindi; gerçek `progress.tsv`,
   `downloads`, `library.tsv`, `settings.tsv` bu turda değiştirilmedi (kullanıcının açık uygulaması kendi indirmelerine devam etti).
 
 
@@ -555,13 +555,13 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
     bölümü `cancel_key_request` → `cancel_download` ile iptal eder; kuyrukta iş varsa veya birden fazla aktif iş varsa "Sırada N bölüm
     var • aynı anda X / limit indiriliyor" satırı ve kuyruk varsa "Tümünü iptal et" düğmesi görünür. Boş durum kontrolü
     `active_keys.is_empty()` kullanır. Detaydaki satır durumları `download_progress` üzerinden her aktif bölüm için çalışmaya devam eder.
-- **Doğrulama:** `test.cmd` **48/48** ✅ (yeni `settings` iddiaları dahil). Geçici offscreen test profili (`%TEMP%\mihon-r8-profile`, eski
+- **Doğrulama:** `test.cmd` **48/48** ✅ (yeni `settings` iddiaları dahil). Geçici offscreen test profili (`%TEMP%\mikeyomi-r8-profile`, eski
   `settings.tsv` kopyası): Ayarlar > İndirme'de "2 bölüm" seçili geldi (eski dosya uyumu), "4 bölüm" chip'ine tıklanınca dosyaya
   `download_concurrency=4` yazıldı ve özet "en fazla 4 bölüm" oldu; "Dosya başına bağlantı" 4 bağlantı seçimi korundu. Tembel detayında
   toplu indirme diyaloğu yalnız "İlk 5 bölüm (5)", "İlk 10 bölüm (10)", "Tüm bölümler (76)" gösterdi (2/4 kaldırıldı). Test profili ve
   süreçleri temizlendi; gerçek kullanıcı dosyalarına dokunulmadı.
-- **Derleme:** `build.cmd` bu kez kök `mihon-rs.exe`'yi yazabildi (önceki `.new.exe` silindi): 8.905.216 bayt, 19.12.2026 15:37:28.
-  `run.cmd` yine `mihon-rs.new.exe` varsa onu, yoksa `mihon-rs.exe`'yi açar.
+- **Derleme:** `build.cmd` bu kez kök `mikeyomi.exe`'yi yazabildi (önceki `.new.exe` silindi): 8.905.216 bayt, 19.12.2026 15:37:28.
+  `run.cmd` yine `mikeyomi.new.exe` varsa onu, yoksa `mikeyomi.exe`'yi açar.
 
 
 ### 0.12 Webtoon Hattı Cloudflare managed-challenge çözümü, toplu indirme onayı (19 Ara 2026, akşam)
@@ -570,12 +570,12 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
   `cType: 'managed'` HTML ("Just a moment...") döndürüyor. Köprüdeki `bridge/suwayomi-src/eu/kanade/tachiyomi/network/interceptor/
   CloudflareInterceptor.java` Suwayomi/FlareSolverr yerine yalnız `chain.proceed` yapıyordu; bu yüzden extension'ın `getPopularManga`
   isteği `HttpException: HTTP error 403` ile bitiyordu.
-- **Yeni çözücü (`mihonbridge.CloudflareChallengeSolver.java`):**
+- **Yeni çözücü (`mikeyomibridge.CloudflareChallengeSolver.java`):**
   - `CloudflareInterceptor.intercept`: yanıt başarısız ve 403/503/429 ise `cf-mitigated: challenge` veya Cloudflare gövdeli challenge
     kontrolü (`Just a moment`, `_cf_chl_opt`, `challenges.cloudflare.com`, `cf_chl_`) yapar. Normal yanıtlar olduğu gibi geçer; aynı
     istekte `ThreadLocal` yeniden deneme koruması vardır.
   - Çözücü, `RealBrowserCaptcha`'daki gizli tarayıcı yaklaşımını kullanır: makinedeki Chromium tabanlı tarayıcıyı (bu makinede Brave;
-    Edge/Chrome/Chromium sırasıyla aranır, `MIHON_CAPTCHA_BROWSER` ile ezilebilir) geçici `mihon-cf-browser-*` profiliyle,
+    Edge/Chrome/Chromium sırasıyla aranır, `MIKEYOMI_CAPTCHA_BROWSER` ile ezilebilir) geçici `mikeyomi-cf-browser-*` profiliyle,
     `--remote-debugging-port`, `--window-position=-2400,-2400`, `--window-size=640,520`, `--disable-backgrounding-occluded-windows`,
     `--disable-renderer-backgrounding`, `--disable-features=CalculateNativeWinOcclusion` bayraklarıyla offscreen başlatır; JNA
     `WS_EX_TOOLWINDOW` penceresini görev çubuğu/Alt-Tab dışına taşır. CDP WebSocket üzerinden `Runtime.evaluate` ile başlık/URL/
@@ -585,10 +585,10 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
   - `CloudflareInterceptor`, çerezleri `okhttp3.Cookie` olarak `KoinJavaComponent.get(NetworkHelper.class).getCookieStore().addAll(url,
     cookies)` ile kalıcı depoya yazar, `setUserAgent.invoke(ua)` ve `User-Agent` başlığıyla isteği yeniden dener. Aynı `NetworkHelper`
     istemcisini kullanan tüm Webtoon Hattı istekleri çerezi paylaşır.
-  - Doğrulama: test profili (`%TEMP%\mihon-r9-profile`) ile debug uygulamada Webtoon Hattı tıklandı; köprü günlüğü: 403 → solver
+  - Doğrulama: test profili (`%TEMP%\mikeyomi-r9-profile`) ile debug uygulamada Webtoon Hattı tıklandı; köprü günlüğü: 403 → solver
     başladı → `Bir dakika lütfen...` → 4885 ms'de challenge çözüldü (`cookies=1`, site başlığı) → `[cloudflare] retried ... -> HTTP 200`.
     Ekran görüntüsünde Önerilenler ızgarası (Martial Peak, Büyü İmparatoru, Tanrılığa Doğru, One Piece...) yüklendi. Test sonrası
-    `mihon-cf-browser-*` profili/kalan Brave süreci yoktu.
+    `mikeyomi-cf-browser-*` profili/kalan Brave süreci yoktu.
 - **Toplu indirme onayı / tek bölüm davranışı:** Tek bölüm indirme simgesinin yalnız o bölümü kuyruğa aldığı test profilinde doğrulandı
   (Bölüm 73 tıklanınca yalnız `Tembel Hükümdarın Günceleri/Bölüm 73` staging'i oluştu: 158 sayfa, 14 dosya; başka bölüm yok). Toplu
   indirme diyaloğu (`İlk 5 / İlk 10 / Tüm bölümler`) artık seçimden sonra "İndirmeyi onayla" adımı gösterir: `Seçim: N bölüm. Bu N bölüm
@@ -597,8 +597,8 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
   `selected_manga.is_none()` olunca temizlenir. Seçim listesi ayrıca "Aynı anda en fazla X bölüm indirilir (Ayarlar'dan değiştirilir)"
   satırını gösterir. Offscreen doğrulama: "İlk 5 bölüm (5)" tıklanınca onay kartı açıldı; Esc ile kapatıldı, indirme başlamadı.
 - **Derleme:** `bridge\build_suwayomi.cmd` başarılı (CloudflareChallengeSolver*.class + CloudflareInterceptor.class 18:09:16). `test.cmd`
-  **48/48** ✅. `build.cmd` release derledi; kullanıcının açık `mihon-rs.exe` süreci (PID 6600, başlangıç 17:58:56) kök dosyayı
-  kilitlediği için yeni sürüm `mihon-rs.new.exe` (8.912.384 bayt, 19.12.2026 18:16:01) olarak yazıldı; `run.cmd` `.new.exe` varsa onu
+  **48/48** ✅. `build.cmd` release derledi; kullanıcının açık `mikeyomi.exe` süreci (PID 6600, başlangıç 17:58:56) kök dosyayı
+  kilitlediği için yeni sürüm `mikeyomi.new.exe` (8.912.384 bayt, 19.12.2026 18:16:01) olarak yazıldı; `run.cmd` `.new.exe` varsa onu
   açar. Kullanıcı süreçlerine müdahale edilmedi; test profili ve geçici dosyalar silindi.
 
 
@@ -625,13 +625,13 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
     (`PagesDone` sayfa listesi), `spawn_page_fetch` (Webtoon/okuyucu sayfa görseli), `enqueue_chapter_download` ve
     `run_download_job`/`fetch_page_image` (toplu/tek indirme) memo'yu köprüye geri gönderir. `main.rs` CLI çağrıları boş memo geçer.
     İndirilen CBZ yolunda memo korunur; sayfa listesi zaten `known_pages` ile gelirse kullanılmaz.
-- **Doğrulama:** `bridge\build_suwayomi.cmd` başarılı; `test.cmd` **48/48** ✅. Geçici `mihon-r10-profile` ile debug uygulamada
+- **Doğrulama:** `bridge\build_suwayomi.cmd` başarılı; `test.cmd` **48/48** ✅. Geçici `mikeyomi-r10-profile` ile debug uygulamada
   Webtoon Hattı → arama "Gosu" → Gosu (232 bölüm) → Bölüm 231 - Final açıldı. Köprü günlüğü:
   `GET /webtoon/gosu/bolum-231-final/` → 200, `POST /wp-admin/admin-ajax.php` → 200, `GET https://c.woku.lol/.../1.jpg` → 200
   (369.693 bayt); okuyucu `1 / 9` ve kapak görselini gösterdi. Hata tamamen kalktı. Test profili/geçici dosyalar ve test süreçleri silindi.
-- **Derleme:** Kullanıcının iki eski açık penceresi (PID 6600, 9488) de kök `mihon-rs.exe`'yi (r8, 15:37:28) çalıştırdığı için kök
-  kilitliydi. `build.cmd` yeni `.latest.exe` yedeğiyle güncellendi; bu derlemede `mihon-rs.new.exe` yazılabildi: 8.915.456 bayt,
-  19.12.2026 18:39:09. `run.cmd` sırasıyla `.latest.exe` → `.new.exe` → `mihon-rs.exe` açar. Kullanıcı eski pencereleri kapatıp
+- **Derleme:** Kullanıcının iki eski açık penceresi (PID 6600, 9488) de kök `mikeyomi.exe`'yi (r8, 15:37:28) çalıştırdığı için kök
+  kilitliydi. `build.cmd` yeni `.latest.exe` yedeğiyle güncellendi; bu derlemede `mikeyomi.new.exe` yazılabildi: 8.915.456 bayt,
+  19.12.2026 18:39:09. `run.cmd` sırasıyla `.latest.exe` → `.new.exe` → `mikeyomi.exe` açar. Kullanıcı eski pencereleri kapatıp
   `run.cmd` ile açınca memo düzeltmesi kalıcı olarak etkin olur; köprü sınıfları zaten güncel olduğundan eski pencere yeni worker'da
   `CHAPTER_MEMO_CACHE` yedeğiyle de çalışabilir.
 
@@ -660,7 +660,7 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
     alanları `online_cover_resolved` / `online_cover_pending` / `online_cover_failed` (60 sn retry). Sonuç gelince
     `online_results`, `suggest_results`, `global_results`, `mangas`, `online_library` (kaydedilir) ve `history_meta`
     (kaydedilir) güncelleniyor. `online_results_grid` artık `source_idx` alıyor (global aramada bölümün kaynağı).
-  - GUI doğrulaması (izole `mihon-r17-profile`): katalogda 12/12 kapak yüklendi (21→33 thumb .img), Boruto detayı
+  - GUI doğrulaması (izole `mikeyomi-r17-profile`): katalogda 12/12 kapak yüklendi (21→33 thumb .img), Boruto detayı
     yazar/açıklama/kapak/119 bölüm gösterdi, Bölüm 119 açıldı (POST `/PartialView/SifreCoz` 200, `000.jpg` 517.382
     bayt, okuyucu 1/34).
 - **Bulgu 3 — Göreli URL'ler / kapak dayanıklılığı:**
@@ -679,11 +679,11 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
   HTTP "Your domain is expired" — eklenti/domain sorunu. JuraTempest (`juratempe.st`) kapanmış; API yolları 200 HTML
   duyuru sayfası dönüyor. Holy Scans misafirlere `locked-cover.png` veriyor (giriş üyeliği gerektiren kapaklar; detay
   OG görseli de site logosu); 8Muses/Holy Scans `latest` desteklemiyor (UnsupportedOperationException).
-- **Doğrulama:** `test.cmd` **48/48** ✅; `cargo check` temiz. `build.cmd` kök `mihon-rs.exe`'yi doğrudan yazdı
+- **Doğrulama:** `test.cmd` **48/48** ✅; `cargo check` temiz. `build.cmd` kök `mikeyomi.exe`'yi doğrudan yazdı
   (8.951.808 bayt, 19.12.2026 19:13:04; kullanıcı süreçleri kapalı olduğu için kilit yok, `.new.exe` kalmadı). Geçici
-  profiller (`mihon-r12-profile`, `mihon-r17-profile`, `mihon-scan-profiles`, `mihon-r11-cli`), test uygulaması/Java
-  süreçleri ve tarama sırasında artan gizli `mihon-cf-browser-*` Brave süreç/klasörü temizlendi. Gerçek kullanıcı
-  `%LOCALAPPDATA%\mihon-rs` verilerine yazılmadı.
+  profiller (`mikeyomi-r12-profile`, `mikeyomi-r17-profile`, `mikeyomi-scan-profiles`, `mikeyomi-r11-cli`), test uygulaması/Java
+  süreçleri ve tarama sırasında artan gizli `mikeyomi-cf-browser-*` Brave süreç/klasörü temizlendi. Gerçek kullanıcı
+  `%LOCALAPPDATA%\mikeyomi` verilerine yazılmadı.
 
 
 ### 0.15 Arayüz dil ayarı: Türkçe / English (19 Ara 2026)
@@ -710,7 +710,7 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
 - **Testler:** `settings.rs` mevcut roundtrip testine `language=en` kalıcılığı, `language=EN`, bilinmeyen değer ve eski
   dosya varsayılanı kontrolleri eklendi; `i18n.rs` tablo testi (`Ayarlar` → `Settings`, bilinmeyen anahtar korunur, biçimli
   metin). `test.cmd` **49/49** ✅.
-- **GUI doğrulaması (izole `mihon-i18n-profile`, gerçek veriler kopyalandı; gerçek `%LOCALAPPDATA%` değişmedi):** Türkçe
+- **GUI doğrulaması (izole `mikeyomi-i18n-profile`, gerçek veriler kopyalandı; gerçek `%LOCALAPPDATA%` değişmedi):** Türkçe
   açılış; Ayarlar > Dil bölümünde `Türkçe` seçili; `English` tıklanınca tüm ekran anında İngilizce ve `settings.tsv`'ye
   `language=en` yazıldı; uygulama yeniden başlatıldığında İngilizce açıldı. Kütüphane ("Sort: Alphabetical"), Güncellemeler
   ("No updates"), Geçmiş ("Page 3/38 • 17 min ago • continue"), Göz At ("Search across all sources", kaynak listesi),
@@ -760,14 +760,14 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
   `saved_fit`, `saved_sort`). Ayarlar ekranındaki tema/NSFW değişiklikleri, `set_reading_mode`, iki `fit_width` toggle'ı
   ve kitaplık sıralama döngüsü anında `settings.save()` çağırır. `settings::tests` yeni alanların roundtrip, eski dosya
   varsayılanları ve hatalı değer davranışını kapsar.
-- **Doğrulama:** `cargo check` temiz; `test.cmd` **50/50** ✅. İzole `mihon-upd-profile` gerçek kitaplık kopyasının
+- **Doğrulama:** `cargo check` temiz; `test.cmd` **50/50** ✅. İzole `mikeyomi-upd-profile` gerçek kitaplık kopyasının
   `chapter_count` değeri 75'e çekilerek açıldı: Güncellemeler sekmesine giriş otomatik denetimi başlattı; Gölge Bahçesi
   API'sinden 76 bölüm alındı; ekranda "1 new chapter", "Bölüm 76", "76 chapters total", `+1 new` kart rozeti ve alt
   menüde `1` rozeti görüldü. Kütüphaneden manga açılınca bölüm listesi tazelendi (`76 chapters`), `library.tsv`
   `count=76, seen=Bölüm 76, new=""` olarak yazıldı. Ayarlar'dan açık tema seçilince `settings.tsv` `theme=light`
   (ve `language=en`, `library_sort=alphabetical` vb.) yazıldı; uygulama yeniden başlatıldığında açık tema ve
   Güncellemeler'de otomatik denetim sonrası "No updates" doğrulandı (çıpa sayesinde tekrar bayrak oluşmadı). Test profili,
-  uygulama/Java süreçleri temizlendi; gerçek `%LOCALAPPDATA%\mihon-rs` dosyalarına yazılmadı. Release kök `mihon-rs.exe`
+  uygulama/Java süreçleri temizlendi; gerçek `%LOCALAPPDATA%\mikeyomi` dosyalarına yazılmadı. Release kök `mikeyomi.exe`
   dosyasına yazıldı (9.080.832 bayt, 20.12.2026 03:05:21).
 
 
@@ -802,9 +802,9 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
 - **Boş durumlar (`empty_state`):** 132 px alan içinde dış primary-alpha halka (r=64), iç `surface_high` daire (r=53)
   ve `outline_variant` ince çember; ikon artık `pal.on_surface_variant` yerine `pal.primary`; alt metin sarılıyor.
 - **Doğrulama:** `cargo check` temiz; `test.cmd` **51/51** ✅ (`cover_tint_ignores_transparent_white_and_black_pixels`
-  testi eklendi). İzole `mihon-vis-profile` ile koyu temada Kütüphane, More, Settings, Downloads boş durumu ve detay
+  testi eklendi). İzole `mikeyomi-vis-profile` ile koyu temada Kütüphane, More, Settings, Downloads boş durumu ve detay
   hero gradyanı; açık temada Kütüphane ve detay görsel olarak kontrol edildi. Test profili ve süreçleri temizlendi;
-  gerçek `%LOCALAPPDATA%\mihon-rs` verilerine yazılmadı. Release kök `mihon-rs.exe` dosyasına yazıldı
+  gerçek `%LOCALAPPDATA%\mikeyomi` verilerine yazılmadı. Release kök `mikeyomi.exe` dosyasına yazıldı
   (9.104.384 bayt, 20.12.2026 03:44:27).
 
 
@@ -814,7 +814,7 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
   `extension_icon_urls: HashMap<pkg, url>` haritasına yazılır (`apk_bridge::normalize_cover_url` ile). İkon istekleri
   yalnızca görünen satırlar için yapılır.
 - **Yükleme/önbellek:** `ReaderApp::extension_icon_texture(ctx, pkg, icon_url)` önce GPU dokusuna bakar; yoksa arka plan
-  iş parçacığı başlatır. İş parçacığı önce `%LOCALAPPDATA%\mihon-rs\icons\<fnv1a64(pkg)>.img` dosyasını dener
+  iş parçacığı başlatır. İş parçacığı önce `%LOCALAPPDATA%\mikeyomi\icons\<fnv1a64(pkg)>.img` dosyasını dener
   (`extension_icon_cache_path`); yoksa `fetch_remote_cover_bytes(url)` ile indirir (doğrudan HTTP → köprü yedeği),
   `decode_icon_bitmap` ile en fazla 128 px'e küçültür (aspect ve alfa korunur, `CoverBitmap` yeniden kullanılır) ve
   ham baytları diske yazar. Sonuç `ExtMsg::ExtensionIconLoaded { pkg, result }` ile UI'ya döner; başarıda
@@ -833,12 +833,12 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
     metin/rozet düzeni korunuyor.
 - **Test:** `extension_icon_decoder_caps_size_and_keeps_alpha` (256×128 → ≤128 px, alfa korunur, küçük ikon boyutu
   korunur, cache yolları farklı). `test.cmd` **52/52** ✅.
-- **GUI doğrulaması:** İzole `mihon-icon-profile` (gerçek veri kopyası, boş `icons` klasörü) ile açıldı: Göz At kaynak
+- **GUI doğrulaması:** İzole `mikeyomi-icon-profile` (gerçek veri kopyası, boş `icons` klasörü) ile açıldı: Göz At kaynak
   listesinde MangaDex (TR) logosu, Gölge Bahçesi mor amblemi, Webtoon Hattı ve TrManga ikonları görüldü; 17 kurulu
   eklentinin ikonu önbelleğe yazıldı. Uzantı ekranında katalog satırlarındaki 108Read, 11toon, 1668Manga, 177Manhua,
   18 Porn Comic ikonları yüklendi (toplam 24 `.img`). Koyu temada ekran görüntüleriyle kontrol edildi; profil,
-  uygulama ve Java süreçleri temizlendi, gerçek `%LOCALAPPDATA%\mihon-rs` verilerine yazılmadı. Release kök
-  `mihon-rs.exe` (9.127.936 bayt, 20.12.2026 04:06:20).
+  uygulama ve Java süreçleri temizlendi, gerçek `%LOCALAPPDATA%\mikeyomi` verilerine yazılmadı. Release kök
+  `mikeyomi.exe` (9.127.936 bayt, 20.12.2026 04:06:20).
 
 
 ### 0.19 Browse/Extensions sadeleştirmeleri ve deposuz ikon çıkarımı (20 Ara 2026)
@@ -849,7 +849,7 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
   (`tr_dict.py` + `i18n.rs` güncellendi).
 - **Extensions boş varsayılan:** `extensions_left_ui` içindeki `Keiyoushi ekle` düğmesi kaldırıldı; boş mesaj
   `Henüz depo yok. Aşağıdan bir depo URL'si ekleyin. / No repositories yet. Add a repository URL below.` oldu. Yeni
-  profilde `repos.tsv` yoksa ekran tamamen boş gelir. Kullanıcının mevcut `%LOCALAPPDATA%\mihon-rs\repos.tsv` dosyasındaki
+  profilde `repos.tsv` yoksa ekran tamamen boş gelir. Kullanıcının mevcut `%LOCALAPPDATA%\mikeyomi\repos.tsv` dosyasındaki
   tek Keiyoushi kaydı boşaltıldı (kurulu eklentiler ve kaynaklar korunur; depo URL ile yeniden eklenebilir).
 - **Script bölümü kaldırıldı:** `extensions_left_ui` yalnızca depolar bölümü + depo ekleme kartını döndürüyor
   (`(Option<String>, Option<String>)`); Script uzantıları başlığı/listesi/kurulum kutusu/kaldırma ve Yenile düğmeleri
@@ -866,22 +866,22 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
   MangaDex/Gölge Bahçesi/Webtoon Hattı/TrManga ikonları yerel paketlerden çıkarılıp önbelleğe yazıldı (31 ikon dosyası).
   Extensions ekranında sol tarafta yalnız "Repositories / No repositories yet... / URL / Add repository", sağ tarafta
   "0 extensions • 17 installed / Add a repository first to browse the catalog." görüldü; script bölümü yoktu. Test profili
-  ve süreçleri temizlendi. Kullanıcının kök `mihon-rs.exe` süreci (PID 14268, 04:07:06) çalıştığından yeni release
-  `build.cmd` tarafından `mihon-rs.new.exe` olarak yazıldı (9.107.456 bayt, 20.12.2026 04:15:11); `run.cmd` önce `.new.exe` açar.
+  ve süreçleri temizlendi. Kullanıcının kök `mikeyomi.exe` süreci (PID 14268, 04:07:06) çalıştığından yeni release
+  `build.cmd` tarafından `mikeyomi.new.exe` olarak yazıldı (9.107.456 bayt, 20.12.2026 04:15:11); `run.cmd` önce `.new.exe` açar.
 
 ---
 
 ## 1. Kısa özet
 
-`mihon-main/` altındaki **Mihon** (Android manga okuyucu, Kotlin) kaynak kodunun PC (Windows) karşılığı olarak
-`mihon-rs/` adında yeni, bağımsız bir Rust projesi yazıldı. Orijinal kaynağa dokunulmadı; referans olarak duruyor.
+`mikeyomi-main/` altındaki **Mikeyomi** (Android manga okuyucu, Kotlin) kaynak kodunun PC (Windows) karşılığı olarak
+`mikeyomi/` adında yeni, bağımsız bir Rust projesi yazıldı. Orijinal kaynağa dokunulmadı; referans olarak duruyor.
 
 Çalışan özellikler:
 
 1. **Yerel kütüphane okuyucu (masaüstü penceresi, egui/eframe):** `library/<Manga>/<Bölüm klasörü veya .cbz/.zip>` yapısını
-   tarar, bölüm/cilt numaralarını Mihon'un `ChapterRecognition` mantığıyla isimlerden çıkarır, sayfaları doğal sırayla
+   tarar, bölüm/cilt numaralarını Mikeyomi'un `ChapterRecognition` mantığıyla isimlerden çıkarır, sayfaları doğal sırayla
    listeler, resimleri gösterir, klavye/fare ile gezinir, ilerlemeyi kaydeder.
-2. **Eklenti repoları (Mihon uyumlu):** v2 `index.json`, legacy `repo.json` (+`index_v2` yönlendirmesi) ve legacy
+2. **Eklenti repoları (Mikeyomi uyumlu):** v2 `index.json`, legacy `repo.json` (+`index_v2` yönlendirmesi) ve legacy
    `index.min.json` okunur; `.pb` (protobuf) URL'si verilirse aynı repodaki `index.json`'a düşülür; GitHub `/raw/`
    URL'leri `raw.githubusercontent.com`'a çevrilir. Keiyoushi repo'su canlı test edildi (1734 eklenti).
 3. **Native script eklentileri (Rhai):** `extension.json` + `main.rhai` (`search`, `chapters`, `pages`); klasör, zip veya
@@ -894,10 +894,10 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
 5. **GUI:** Sol panelde `Library | Extensions`; Library altında `Local | Online`. Online'da script ve APK kaynakları
    (`MangaDex [APK]` gibi) listelenir; arama → sonuç → bölüm → sayfa indirme/okuma aynı okuyucuda çalışır. Bu akış
    hem APK hem script kaynağıyla uçtan uca doğrulandı (bkz. §5).
-6. **Kalıcı JVM worker (JSON-RPC):** `mihonbridge.Main --server` tek süreç olarak stdin/stdout üzerinden satır bazlı JSON
+6. **Kalıcı JVM worker (JSON-RPC):** `mikeyomibridge.Main --server` tek süreç olarak stdin/stdout üzerinden satır bazlı JSON
    konuşur; jar başına `URLClassLoader`/kaynak önbelleği ve bölüm başına sayfa listesi önbelleği vardır. JVM her çağrıda
    yeniden başlamaz (ilk APK çağrısında ~0.3 sn başlar); worker ölürse Rust bir sonraki çağrıda şeffafça yenisini başlatır.
-7. **Gömülü Suwayomi runtime'ı (aktif worker: `mihonbridge.SuwayomiMain`):** 19 Ara 2026 akşamı Suwayomi-Server
+7. **Gömülü Suwayomi runtime'ı (aktif worker: `mikeyomibridge.SuwayomiMain`):** 19 Ara 2026 akşamı Suwayomi-Server
    v2.4.2373 jar'ının içindeki **AndroidCompat + `eu.kanade.tachiyomi.source` API'si** kendi worker JVM'imize gömüldü;
    Suwayomi sunucusu, web arayüzü ya da başka bir uygulama **başlatılmaz** (yalnız bizim görünmez worker sürecimiz).
    `SuwayomiMain --server` aynı JSON-RPC protokolünü konuşur; Koin + AndroidCompat'i süreç içinde başlatır, eklentileri
@@ -911,9 +911,9 @@ Gölge Bahçesi 1.6.4 `Bölüm 1` sayfa listesi (170 sayfa) **mihon-rs penceresi
 ## 2. Klasör yapısı
 
 ```
-mihon-rs/
-├─ Cargo.toml / Cargo.lock        # crate: mihon-rs (bin + lib) — bağımlılıklar
-├─ mihon-rs.exe                   # derlenmiş release binary (Windows x64; 19 Ara 2026 MSVC toolchain ile derlendi)
+mikeyomi/
+├─ Cargo.toml / Cargo.lock        # crate: mikeyomi (bin + lib) — bağımlılıklar
+├─ mikeyomi.exe                   # derlenmiş release binary (Windows x64; 19 Ara 2026 MSVC toolchain ile derlendi)
 ├─ build.cmd / test.cmd / run.cmd # derleme / test / GUI başlatma kısayolları
 ├─ README.md                      # kullanım + özellik özeti
 ├─ DEVAM.md                       # bu dosya
@@ -936,7 +936,7 @@ mihon-rs/
    ├─ ecj.jar                     # Eclipse Java derleyicisi (yeniden derlemek için)
    ├─ build_bridge.cmd            # eski shim: src → classes derleme betiği
    ├─ suwayomi/                   # GÖMÜLÜ SUWAYOMI RUNTIME: Suwayomi-Server-v2.4.2373.jar (183 MB) + libs/xmlpull-1.1.3.4a.jar
-   ├─ suwayomi-src/               # yeni worker (mihonbridge/SuwayomiMain.java, InlineMainDispatcherFactory.java),
+   ├─ suwayomi-src/               # yeni worker (mikeyomibridge/SuwayomiMain.java, InlineMainDispatcherFactory.java),
    │                              #   CloudflareInterceptor shadow'u + AndroidCompat master'dan alınan shadow kaynaklar
    ├─ suwayomi-classes/           # derlenmiş yeni worker + shadow sınıflar + META-INF/services/MainDispatcherFactory
    └─ build_suwayomi.cmd          # suwayomi-src → suwayomi-classes derleme betiği (suwayomi-sources.txt üretir)
@@ -944,15 +944,15 @@ mihon-rs/
 
 ### bridge/src içeriği (Java shim + worker)
 
-- `mihonbridge/Main.java` — worker: tek seferlik `Main <list|search|chapters|pages|fetch-image> <jar> ...` (JSON yazdırır;
+- `mikeyomibridge/Main.java` — worker: tek seferlik `Main <list|search|chapters|pages|fetch-image> <jar> ...` (JSON yazdırır;
   sonunda `System.exit(0)` ile OkHttp'nin non-daemon iş parçacıklarının JVM'i ~60 sn tutmasını engeller) ve kalıcı
   `Main --server` modu (stdin'den satır başına `{"id":N,"cmd":"...",...}`, stdout'a `{"id":N,"ok":true,"result":...}` veya
   `{"id":N,"ok":false,"error":"..."}`; komutlar: `ping`, `list`, `search`, `chapters`, `pages`, `fetch-image`, `shutdown`).
   Jar/kaynak önbelleği (`JAR_CACHE`; jar değişince yeniden yükler), bölüm sayfa önbelleği (`PAGE_CACHE`, son 24 bölüm),
   `fetch-image` (sayfanın `imageRequest(page)` isteğini kaynağın client'ıyla çalıştırıp byte'ları `outFile`'a yazar).
-- `mihonbridge/BridgeInjekt.java`, `JsonHolder.java` — Injekt bağlamaları (Application/Context, NetworkHelper,
+- `mikeyomibridge/BridgeInjekt.java`, `JsonHolder.java` — Injekt bağlamaları (Application/Context, NetworkHelper,
   OkHttpClient, SharedPreferences, kotlinx Json).
-- `eu/kanade/tachiyomi/source/...` — Mihon `source-api`'nin Java karşılığı:
+- `eu/kanade/tachiyomi/source/...` — Mikeyomi `source-api`'nin Java karşılığı:
   `online/HttpSource` (headers$delegate hilesi, getNetwork/getName/getLang/getBaseUrl/getId, `getClient()`, varsayılan `imageRequest(Page)`),
   `model/Filter` (+Header, Separator, Select, Text, CheckBox, TriState, Group, Sort, Sort.Selection),
   `model/FilterList`, `MangasPage`, `Page`, `SChapter` (+Companion, Thumbnail, Stats, ContentAccess), `SChapterImpl`,
@@ -960,7 +960,7 @@ mihon-rs/
   `SMangaUpdate`, `UpdateStrategy`; `ConfigurableSource`, `SourceFactory`.
 - `eu/kanade/tachiyomi/network/NetworkHelper` (paylaşımlı OkHttpClient + çerez kavanozu), `HttpException`,
   `ProgressListener`, `interceptor/{CloudflareInterceptor, UncaughtExceptionInterceptor, UserAgentInterceptor}`
-  — TachiyomiX bunların varlığını sınıf adıyla kontrol ediyor. `NetworkHelper` ayrıca: `MIHON_BRIDGE_DEBUG=1` iken
+  — TachiyomiX bunların varlığını sınıf adıyla kontrol ediyor. `NetworkHelper` ayrıca: `MIKEYOMI_BRIDGE_DEBUG=1` iken
   her HTTP isteğini/yanıtını (metot, URL, durum, header, gövde özeti) stderr'e loglar ve 403 + `{"challenge":true,
   "provider":"turnstile"}` yanıtını (eski TachiyomiX eklentilerinin WebView captcha'sı) net bir `IOException` mesajına
   çevirir ("Cloudflare Turnstile dogrulamasi gerekiyor (sitekey: ...); WebView desteklenmiyor").
@@ -985,7 +985,7 @@ okio-jvm 3.17.0 · jsoup 1.22.2.
 
 ### Veri dizini (kullanıcı verisi, zip'te YOK)
 
-`%LOCALAPPDATA%\mihon-rs\`:
+`%LOCALAPPDATA%\mikeyomi\`:
 
 - `repos.tsv` — eklenen repolar (bu makinede Keiyoushi: `https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.json`)
 - `installed.tsv` — kurulu APK eklentileri (bu makinede MangaDex 1.6.7) ve `extensions/<paket>.apk` + `<paket>.jar`
@@ -1000,20 +1000,20 @@ Yeni bilgisayarda bu dosyalar yoktur; birkaç tıkla yeniden oluşturulur (bkz. 
 
 ### Hızlı yol (derlemeden)
 
-1. Zip'i çıkar (`mihon-rs/` klasörü; `bridge/jre` ve `bridge/classes` dahil olduğu için ek kurulum gerekmez).
-2. `mihon-rs\run.cmd` (veya `mihon-rs.exe "C:\path\to\library"`) çalıştır → pencere açılır.
+1. Zip'i çıkar (`mikeyomi/` klasörü; `bridge/jre` ve `bridge/classes` dahil olduğu için ek kurulum gerekmez).
+2. `mikeyomi\run.cmd` (veya `mikeyomi.exe "C:\path\to\library"`) çalıştır → pencere açılır.
 3. Eklentileri yeniden kur:
-   - **Script eklentisi (MangaDex API):** `.\mihon-rs.exe ext scripts install "examples\mangadex"`
+   - **Script eklentisi (MangaDex API):** `.\mikeyomi.exe ext scripts install "examples\mangadex"`
    - **Keiyoushi APK eklentisi:** GUI'de **Extensions** sekmesi → **Add Keiyoushi** → listeden örn. MangaDex yanında **Install**
      (APK + jar iner, kaynaklar birkaç saniye içinde Online listesine düşer). Alternatif CLI:
-     `.\mihon-rs.exe ext repo add "https://github.com/keiyoushi/extensions/raw/repo/index.pb"` (`.pb` → otomatik `index.json`)
-     `.\mihon-rs.exe ext install eu.kanade.tachiyomi.extension.all.mangadex`
+     `.\mikeyomi.exe ext repo add "https://github.com/keiyoushi/extensions/raw/repo/index.pb"` (`.pb` → otomatik `index.json`)
+     `.\mikeyomi.exe ext install eu.kanade.tachiyomi.extension.all.mangadex`
 4. **Library → Online** → `MangaDex [APK]` (all/en/tr) veya `MangaDex` (script) → ara → bölüm seç → oku.
 
 ### Kaynaktan derleme (Rust)
 
 `build.cmd` / `test.cmd` iki yolu da destekler: `stable-x86_64-pc-windows-gnu` kuruluysa onu (ve varsa
-`%LOCALAPPDATA%\mihon-rs-tools\mingw64\bin` dizinini PATH'e ekleyerek) kullanır; değilse varsayılan toolchain ile
+`%LOCALAPPDATA%\mikeyomi-tools\mingw64\bin` dizinini PATH'e ekleyerek) kullanır; değilse varsayılan toolchain ile
 düz `cargo build --release` / `cargo test` çalıştırır.
 
 - **Bu makinede (19 Aralık 2026):** MSVC Build Tools 2022 + `stable-x86_64-pc-windows-msvc` (Rust 1.99.1) kurulu;
@@ -1021,14 +1021,14 @@ düz `cargo build --release` / `cargo test` çalıştırır.
   MSVC Build Tools kurulu bir makinede ek kurulum gerekmez (rustup + Build Tools yeterli).
 - **GNU yolu (ilk makine):** `rustup toolchain install stable-x86_64-pc-windows-gnu --component rustfmt --component clippy`
   + MSYS2 binutils: `mingw-w64-x86_64-binutils`, `zstd-1.6.0`, `zlib-1.4`, `libiconv-1.19`, `gettext-runtime`
-  paketlerinden gelen `as.exe`, `dlltool.exe`, `ld.exe` ve DLL'ler `%LOCALAPPDATA%\mihon-rs-tools\mingw64\bin` altına konur.
-- `.\build.cmd` → release derleme + `mihon-rs.exe` kopyalama (~1-4 dk, crate indirme dahil); `target/` zip'te yok.
+  paketlerinden gelen `as.exe`, `dlltool.exe`, `ld.exe` ve DLL'ler `%LOCALAPPDATA%\mikeyomi-tools\mingw64\bin` altına konur.
+- `.\build.cmd` → release derleme + `mikeyomi.exe` kopyalama (~1-4 dk, crate indirme dahil); `target/` zip'te yok.
 - `.\test.cmd` → `cargo test` (**34 test**; `apk_bridge` için kalıcı worker `ping` + JVM yeniden kullanımı + çökünce
   yeniden başlatma testi dahil).
 
-Notlar: `mihon-rs.exe`'yi kopyalarken dosya kilitliyse (Defender taraması) birkaç saniye bekleyip tekrar dene;
-çalışan GUI varsa önce kapat. GUI'yi `mihon-rs.exe library` diye çağırma — bu, CLI'daki `library` komutunu çalıştırır;
-pencere için `run.cmd`, `mihon-rs.exe open <klasör>` veya doğrudan klasör yolunu kullan.
+Notlar: `mikeyomi.exe`'yi kopyalarken dosya kilitliyse (Defender taraması) birkaç saniye bekleyip tekrar dene;
+çalışan GUI varsa önce kapat. GUI'yi `mikeyomi.exe library` diye çağırma — bu, CLI'daki `library` komutunu çalıştırır;
+pencere için `run.cmd`, `mikeyomi.exe open <klasör>` veya doğrudan klasör yolunu kullan.
 
 ### Java köprüsünü yeniden derleme (yalnız Java kaynağı değiştirilirse)
 
@@ -1040,8 +1040,8 @@ eklemek gerekirse `bridge/libs`'e jar at.
 `bridge\suwayomi\Suwayomi-Server-v2.4.2373.jar` + `bridge\suwayomi\libs\xmlpull-1.1.3.4a.jar` sınıf yoluna karşı
 `bridge\ecj.jar` ile derler, `bridge\suwayomi-classes` altına yazar ve
 `META-INF\services\kotlinx.coroutines.internal.MainDispatcherFactory` dosyasını oluşturur. Rust (`apk_bridge.rs`)
-`bridge\suwayomi-classes` + `Suwayomi-Server-v2.4.2373.jar` varsa `mihonbridge.SuwayomiMain --server` başlatır;
-yoksa eski `mihonbridge.Main --server`'a düşer.
+`bridge\suwayomi-classes` + `Suwayomi-Server-v2.4.2373.jar` varsa `mikeyomibridge.SuwayomiMain --server` başlatır;
+yoksa eski `mikeyomibridge.Main --server`'a düşer.
 
 ---
 
@@ -1064,7 +1064,7 @@ yoksa eski `mihonbridge.Main --server`'a düşer.
   derlenir, host fonksiyonları: `base_url`, `http_get`, `http_post`, `json_parse`, `url`, `regex`, `regex_all`,
   `regex_groups`, `replace_all`, `html_unescape`, `url_encode`, `trim`; üst düzey `const` desteklenir).
 - `Apk { jar, pkg, index }` → `apk_bridge::search/chapters/pages` → `bridge/jre/bin/java -cp "bridge/classes;bridge/libs/*"
-  mihonbridge.Main <cmd> <jar> ...` → JSON → `serde_json`.
+  mikeyomibridge.Main <cmd> <jar> ...` → JSON → `serde_json`.
 
 Akış: `online_ui` (kaynak seç) → `start_online_search` (thread) → `SearchDone` → `open_online_manga` (MangaUi ekler,
 `ChaptersDone` thread) → `open_chapter` (APK/script ise `PagesDone` thread'i ile sayfa URL'leri alınır) → `load_page`
@@ -1089,11 +1089,11 @@ Keiyoushi APK'ları Android/JVM bytecode'udur; saf Rust ile DEX/JVM çalıştır
 - Kaynağın suspend metotlarını (`getSearchManga`, `getMangaUpdate`, `getPageList`, `getImageUrl`, `getFilterList`)
   reflection ile çağırır. Java'dan suspend çağrı: `Continuation` + `CountDownLatch` (bkz. `Main.BlockingContinuation`);
   dönen değer `IntrinsicsKt.getCOROUTINE_SUSPENDED` ise latch beklenir; `Result$Failure` reflection ile çözülür.
-- **Kalıcı worker (JSON-RPC):** Rust `apk_bridge.rs`, ilk APK çağrısında `java ... mihonbridge.Main --server` sürecini
+- **Kalıcı worker (JSON-RPC):** Rust `apk_bridge.rs`, ilk APK çağrısında `java ... mikeyomibridge.Main --server` sürecini
   bir kez başlatır (JVM ~0.3 sn). İstek stdin'e tek satır JSON (`{"id":1,"cmd":"pages","jar":...,"index":0,"url":...}`),
   yanıt stdout'tan tek satır JSON (`{"id":1,"ok":true,"result":...}` / `{"id":1,"ok":false,"error":"..."}`). Eklentilerin
   `System.out`'a yazdıkları protokolü bozmasın diye worker `System.out`'u stderr'e yönlendirir; Rust stderr'i arka planda
-  boşaltır (`MIHON_BRIDGE_LOG=1` ile konsola basılır). İstekler global mutex ile sıraya girer (worker tek thread).
+  boşaltır (`MIKEYOMI_BRIDGE_LOG=1` ile konsola basılır). İstekler global mutex ile sıraya girer (worker tek thread).
   Worker ölürse Rust ölü süreci atar, sonraki çağrıda yenisini başlatır ve isteği tekrarlar. Rust çıkınca stdin kapanır,
   worker EOF görüp `System.exit(0)` ile çıkar.
 - **Önbellekler (worker içinde):** `JAR_CACHE` jar yoluna göre `URLClassLoader` + `createSources()` kaynaklarını tutar
@@ -1120,7 +1120,7 @@ Keiyoushi APK'ları Android/JVM bytecode'udur; saf Rust ile DEX/JVM çalıştır
 
 Suwayomi-Server v2.4.2373 jar'ı (183 MB) `bridge/suwayomi/` altına kondu; **sunucu olarak çalıştırılmıyor**, sadece
 sınıfları kendi worker JVM'imizde kullanılıyor (ek pencere/uygulama/servis açılmaz). `SuwayomiMain` başlarken:
-1. `mihon-main-looper` adlı daemon thread'de `Looper.prepareMainLooper(); Looper.loop()` (Android main looper).
+1. `mikeyomi-main-looper` adlı daemon thread'de `Looper.prepareMainLooper(); Looper.loop()` (Android main looper).
 2. `ConfigTypeRegistration.registerCustomTypes()` + `GlobalConfigManager.registerModule(ServerConfig.register { ... })`
    (Suwayomi'nin `CloudflareInterceptor`'ı `serverConfig.flareSolverrEnabled` okuyordu; config4k `MutableStateFlow`
    serializer'ı kayıtlı olmadan `Config4kException$UnSupportedType` atıyordu).
@@ -1130,7 +1130,7 @@ sınıfları kendi worker JVM'imizde kullanılıyor (ek pencere/uygulama/servis 
    yolunda `waitForInit()` sonsuza kadar bekliyordu (thread dump: ana thread `runBlocking` içinde parkta, CEF thread'i yok).
 
 **`bridge/suwayomi-src/` içeriği:**
-- `mihonbridge/SuwayomiMain.java` — yeni worker: aynı JSON-RPC (`ping/list/search/chapters/pages/fetch-image/shutdown`)
+- `mikeyomibridge/SuwayomiMain.java` — yeni worker: aynı JSON-RPC (`ping/list/search/chapters/pages/fetch-image/shutdown`)
   + tek seferlik CLI modu. Eklenti yükleme: `ChildFirstURLClassLoader(jar, SuwayomiMain.class.getClassLoader())`,
   ana sınıf `AndroidManifestParser.INSTANCE.parse(AndroidManifest.xml)` ile `tachiyomi.extension.class` /
   `tachiyomi.extension.factory` meta-data'sından (`.` ile başlarsa paket adı eklenir; yoksa/başarısızsa
@@ -1138,7 +1138,7 @@ sınıfları kendi worker JVM'imizde kullanılıyor (ek pencere/uygulama/servis 
   `Source` → tek elemanlı liste (Suwayomi `setupJar` mantığı). Çağrılar `BuildersKt.runBlocking` ile; TCCL her çağrıda
   eklentinin loader'ına set edilir. `JAR_CACHE` (jar değişince yeniden yükler), `PAGE_CACHE` (son 24 bölüm),
   `imageRequest(page)` reflection'ı (protected) + `((HttpSource) source).getClient()` ile görsel indirme.
-- `mihonbridge/InlineMainDispatcherFactory.java` + `META-INF/services/kotlinx.coroutines.internal.MainDispatcherFactory`
+- `mikeyomibridge/InlineMainDispatcherFactory.java` + `META-INF/services/kotlinx.coroutines.internal.MainDispatcherFactory`
   — Suwayomi jar'ında `Dispatchers.Main` sağlayıcısı yoktu (`Module with the Main dispatcher is missing`);
   `MainCoroutineDispatcher`'ı inline çalıştıran factory (ServiceLoader ile bulunur).
 - `eu/kanade/tachiyomi/network/interceptor/CloudflareInterceptor.java` — Suwayomi'nin FlareSolverr isteyen
@@ -1173,7 +1173,7 @@ sınıfları kendi worker JVM'imizde kullanılıyor (ek pencere/uygulama/servis 
   etkileşimli captcha'yı kullanıcıya göstermek (CEF frame'lerini egui penceresine yansıtmak ya da görünür CEF
   penceresi + Activity/Dialog/Window shim'leri — büyük iş). Loglarda `KcefWebViewProvider.onLoadStart`'ın null URL
   ile TachiyomiX `WebViewClient.onPageStarted`'ı çağırmasından kaynaklanan NPE gürültüsü var; Looper yakalayıp
-  devam ediyor, akışı durdurmuyor (stderr'e yalnız `MIHON_BRIDGE_LOG` açıkken yansır).
+  devam ediyor, akışı durdurmuyor (stderr'e yalnız `MIKEYOMI_BRIDGE_LOG` açıkken yansır).
 
 ## 5. Test durumu (19 Aralık 2026, bu makinede doğrulananlar)
 
@@ -1202,7 +1202,7 @@ sınıfları kendi worker JVM'imizde kullanılıyor (ek pencere/uygulama/servis 
     yüklendi → toolbar'daki `Fit` butonuyla genişliğe sığdırma değişti (görsel yeniden boyutlandı).
   - Script kaynağı `MangaDex | en | v1.0.0`: "one piece" ara → "One Piece (Official Colored)" → 763 bölüm yüklendi,
     `Ch. 1 - ROMANCE DAWN -Dawn of Adventure-` otomatik açıldı (`1 / 55`) ve **kapak görseli görüntülendi**.
-  - Yeni release `mihon-rs.exe` ile kısa GUI smoke testi (`MangaDex [APK] | all` → "ohana moyou" → sonuç → tıkla):
+  - Yeni release `mikeyomi.exe` ile kısa GUI smoke testi (`MangaDex [APK] | all` → "ohana moyou" → sonuç → tıkla):
     ~6.5 sn'de Vol.1 Ch.1 `1 / 52` kapağı görüntülendi; tek JVM worker süreci çalıştı, uygulama kapanınca worker da çıktı.
 - **Gömülü Suwayomi runtime'ı (19 Ara 2026 akşamı) doğrulamaları:**
   - Koin + AndroidCompat bootstrap'ı düz Java probe ile çalıştı (`bootstrap OK`, 62 MangaDex kaynağı, arama 20 sonuç,
@@ -1213,7 +1213,7 @@ sınıfları kendi worker JVM'imizde kullanılıyor (ek pencere/uygulama/servis 
   - Gölge Bahçesi (aynı worker): `list` 1 kaynak, `search "solo"` 804 ms (6 sonuç), `chapters` 199 ms
     ("Yalnız Yükseliş: Ragnarok", 76 bölüm; Suwayomi runtime'ı Türkçe karakterleri doğru döndürüyor); `pages` 2.2 sn'de
     net CEF/WebView hatası (yukarıdaki mesaj).
-  - Release `mihon-rs.exe` (Rust → SuwayomiMain): `ext apk search MangaDex 18 "one piece"` 2.9 sn (soğuk worker + ağ),
+  - Release `mikeyomi.exe` (Rust → SuwayomiMain): `ext apk search MangaDex 18 "one piece"` 2.9 sn (soğuk worker + ağ),
     `pages` 3.0 sn, `image` 3.0 sn (2.204.647 bayt PNG); Gölge `list/search/chapters` çalışıyor, `pages` exit=1 +
     CEF mesajı; arka planda Suwayomi worker'ı kalmıyor.
   - `cargo test` (test.cmd): **34/34 geçti** (`persistent_worker_reuses_the_jvm_and_restarts_after_a_crash` artık
@@ -1282,8 +1282,8 @@ sınıfları kendi worker JVM'imizde kullanılıyor (ek pencere/uygulama/servis 
    `raw.githubusercontent.com`'a çevriliyor (bazı ağlarda github.com'a SChannel bağlantısı kopabiliyor).
 8. **Paketleme:** JRE 175 MB (jlink ile ~40-50 MB'a küçültülebilir); `target/` zip'te yok; exe imzasız.
 9. **Kullanıcı verisi zip'te yok:** yeni makinede repo/eklenti yeniden eklenmeli.
-10. **CLI tuzağı:** `mihon-rs.exe library` (tek kelime) CLI `library` komutunu çalıştırır ("missing library directory");
-    GUI için `run.cmd`, `mihon-rs.exe open <klasör>` veya doğrudan klasör yolu gerekir.
+10. **CLI tuzağı:** `mikeyomi.exe library` (tek kelime) CLI `library` komutunu çalıştırır ("missing library directory");
+    GUI için `run.cmd`, `mikeyomi.exe open <klasör>` veya doğrudan klasör yolu gerekir.
 
 ---
 
@@ -1309,8 +1309,8 @@ sınıfları kendi worker JVM'imizde kullanılıyor (ek pencere/uygulama/servis 
    iletmek. Alternatif: Turnstile'ın etkileşimsiz geçtiği bir profil/ağ durumu.
    **19 Ara 2026 gece — eklenen altyapı (henüz aktif değil):** `src/captcha.rs` (egui içinde overlay penceresi: worker'ın
    TCP portundan JPEG kareleri alır, tıklamayı `click x y` / `cancel` olarak geri yollar; `apk_bridge` worker'ına
-   `MIHON_CAPTCHA_PORT` env'i geçirilir; `gui.rs` `CaptchaUi` alanını taşır, overlay açıkken tuşları bloklar),
-   `bridge/suwayomi-src/mihonbridge/CaptchaOverlay.java` (CEF `devToolsClient` ile `Page.captureScreenshot`
+   `MIKEYOMI_CAPTCHA_PORT` env'i geçirilir; `gui.rs` `CaptchaUi` alanını taşır, overlay açıkken tuşları bloklar),
+   `bridge/suwayomi-src/mikeyomibridge/CaptchaOverlay.java` (CEF `devToolsClient` ile `Page.captureScreenshot`
    crop 760x520 @ (260,1168) → TCP kareleri; `Input.dispatchMouseEvent` ile tıklama), `ExtensionClassLoader.java`
    (Suwayomi ChildFirst kopyası + `keiyoushi.c.a_0`'yı kendi sürümümüzle değiştirme denemesi), `keiyoushi/c/a_0.java`
    (Dialog'suz overlay denetleyicisi), UI shadow'ları `android/app/{Activity,Dialog}.java`, `android/view/{Window,WindowManager}.java`,
@@ -1351,7 +1351,7 @@ sınıfları kendi worker JVM'imizde kullanılıyor (ek pencere/uygulama/servis 
 ### C. Paketleme
 - JRE'yi jlink ile küçült (`java.base`, `java.logging`, `java.xml`, `jdk.crypto.ec`, `java.net.http` vb. gerekli modüller),
   `bridge/jre` yerine koy.
-- `mihon-rs.exe`'yi ikonla/sürüm bilgisiyle derle (windows_subsystem ayarı isteğe bağlı; CLI çıktısı için konsol kalsın).
+- `mikeyomi.exe`'yi ikonla/sürüm bilgisiyle derle (windows_subsystem ayarı isteğe bağlı; CLI çıktısı için konsol kalsın).
 - Yeni makine için `setup.cmd` (rustup + binutils adımlarını otomatikleştir).
 
 ---
@@ -1360,46 +1360,46 @@ sınıfları kendi worker JVM'imizde kullanılıyor (ek pencere/uygulama/servis 
 
 ```powershell
 # GUI (varsayılan ./library) veya belirli klasör
-.\mihon-rs.exe "C:\path\to\library"
+.\mikeyomi.exe "C:\path\to\library"
 .\run.cmd
 
 # Yerel
-.\mihon-rs.exe library "C:\path\to\library"
-.\mihon-rs.exe chapters ".\library\Test Manga"
-.\mihon-rs.exe pages ".\library\Test Manga\Ch.10.cbz"
-.\mihon-rs.exe export ".\library\Test Manga\Ch.10.cbz" "C:\out\ch10"
-.\mihon-rs.exe identify "" "Group 2 Chapter 387" "Group 2 Chapter 386" "Group 2 Chapter 385"
-.\mihon-rs.exe missing 1 2 4 5 8
+.\mikeyomi.exe library "C:\path\to\library"
+.\mikeyomi.exe chapters ".\library\Test Manga"
+.\mikeyomi.exe pages ".\library\Test Manga\Ch.10.cbz"
+.\mikeyomi.exe export ".\library\Test Manga\Ch.10.cbz" "C:\out\ch10"
+.\mikeyomi.exe identify "" "Group 2 Chapter 387" "Group 2 Chapter 386" "Group 2 Chapter 385"
+.\mikeyomi.exe missing 1 2 4 5 8
 
 # Repolar / APK eklentileri
-.\mihon-rs.exe ext repo add "https://github.com/keiyoushi/extensions/raw/repo/index.pb"
-.\mihon-rs.exe ext repo list
-.\mihon-rs.exe ext list MangaDex          # --nsfw eklenmezse NSFW gizli
-.\mihon-rs.exe ext install eu.kanade.tachiyomi.extension.all.mangadex
-.\mihon-rs.exe ext installed
-.\mihon-rs.exe ext uninstall <pkg>
-.\mihon-rs.exe ext apk list MangaDex
-.\mihon-rs.exe ext apk search MangaDex 18 "one piece"
-.\mihon-rs.exe ext apk chapters MangaDex 18 "/manga/a2c1d849-af05-4bbc-b2a7-866ebb10331f" "One Piece (Official Colored)"
-.\mihon-rs.exe ext apk pages MangaDex 18 "/chapter/9b730f6a-8e18-4d9c-a332-f8079cba1c8f" "Vol.76 Ch.763"
-.\mihon-rs.exe ext apk image MangaDex 0 "/chapter/9b730f6a-8e18-4d9c-a332-f8079cba1c8f" "Vol.76 Ch.763" 1 out.png
+.\mikeyomi.exe ext repo add "https://github.com/keiyoushi/extensions/raw/repo/index.pb"
+.\mikeyomi.exe ext repo list
+.\mikeyomi.exe ext list MangaDex          # --nsfw eklenmezse NSFW gizli
+.\mikeyomi.exe ext install eu.kanade.tachiyomi.extension.all.mangadex
+.\mikeyomi.exe ext installed
+.\mikeyomi.exe ext uninstall <pkg>
+.\mikeyomi.exe ext apk list MangaDex
+.\mikeyomi.exe ext apk search MangaDex 18 "one piece"
+.\mikeyomi.exe ext apk chapters MangaDex 18 "/manga/a2c1d849-af05-4bbc-b2a7-866ebb10331f" "One Piece (Official Colored)"
+.\mikeyomi.exe ext apk pages MangaDex 18 "/chapter/9b730f6a-8e18-4d9c-a332-f8079cba1c8f" "Vol.76 Ch.763"
+.\mikeyomi.exe ext apk image MangaDex 0 "/chapter/9b730f6a-8e18-4d9c-a332-f8079cba1c8f" "Vol.76 Ch.763" 1 out.png
 #   (1 tabanlı sayfa numarası; görsel kaynağın imageRequest isteğiyle indirilir)
 
 # Script eklentileri
-.\mihon-rs.exe ext scripts install "examples\mangadex"
-.\mihon-rs.exe ext scripts new mysite "My Site" "https://example.org"
-.\mihon-rs.exe ext scripts list
-.\mihon-rs.exe ext scripts search mangadex "one piece"
-.\mihon-rs.exe ext scripts chapters mangadex "<manga_url>"
-.\mihon-rs.exe ext scripts pages mangadex "<chapter_url>"
-.\mihon-rs.exe ext scripts remove mangadex
+.\mikeyomi.exe ext scripts install "examples\mangadex"
+.\mikeyomi.exe ext scripts new mysite "My Site" "https://example.org"
+.\mikeyomi.exe ext scripts list
+.\mikeyomi.exe ext scripts search mangadex "one piece"
+.\mikeyomi.exe ext scripts chapters mangadex "<manga_url>"
+.\mikeyomi.exe ext scripts pages mangadex "<chapter_url>"
+.\mikeyomi.exe ext scripts remove mangadex
 
 # Geliştirme
 .\test.cmd          # Rust testleri (34 test; GNU toolchain varsa onu, yoksa varsayılan/MSVC toolchain'i kullanır)
 .\build.cmd         # release derleme + exe kopyalama
 bridge\build_bridge.cmd   # ESKİ/fallback Java shim'ini yeniden derle (bridge/src → bridge/classes)
 bridge\build_suwayomi.cmd # AKTİF worker'ı (SuwayomiMain + shadow sınıflar) yeniden derle (suwayomi-src → suwayomi-classes)
-# MIHON_BRIDGE_LOG=1 ile worker'ın stderr'i (eklenti logları) konsola basılır; MIHON_BRIDGE_DEBUG=1 fazladan
+# MIKEYOMI_BRIDGE_LOG=1 ile worker'ın stderr'i (eklenti logları) konsola basılır; MIKEYOMI_BRIDGE_DEBUG=1 fazladan
 # teşhis satırları yazar.
 ```
 
@@ -1410,7 +1410,7 @@ görselin sol/sağ kenarına tıklama sayfa çevirir.
 
 ## 9. Orijinal kaynak eşlemesi (port referansları)
 
-| Mihon (Kotlin, `mihon-main/`) | Rust/Java karşılığı (`mihon-rs/`) |
+| Mikeyomi (Kotlin, `mikeyomi-main/`) | Rust/Java karşılığı (`mikeyomi/`) |
 |---|---|
 | `domain/.../chapter/service/ChapterRecognition.kt` | `src/chapter_recognition.rs` |
 | `domain/.../chapter/service/MissingChapters.kt` | `src/chapter_recognition.rs` (alt fonksiyonlar) |
@@ -1426,15 +1426,15 @@ görselin sol/sağ kenarına tıklama sayfa çevirir.
 | Compose ekranları / ViewModel'ler | `src/gui.rs` (egui) |
 | TachiyomiX `keiyoushi/*` (extension-lib 1.6) | Her eklenti jar'ının içinde gelir; shim onu host gibi karşılar |
 
-Orijinal kaynak bu zip'in yanında `mihon-main.zip` olarak da verildi (açılmış hali olmadan da referans için yeterli).
+Orijinal kaynak bu zip'in yanında `mikeyomi-main.zip` olarak da verildi (açılmış hali olmadan da referans için yeterli).
 
 ---
 
 ## 10. Zip içeriği ve dışında kalanlar
 
-Zip: `mihon-rs/` (bu dosya dahil; `src`, `bridge` tümüyle [jre, libs, classes, src, ecj.jar, build_bridge.cmd],
+Zip: `mikeyomi/` (bu dosya dahil; `src`, `bridge` tümüyle [jre, libs, classes, src, ecj.jar, build_bridge.cmd],
 `examples`, `library`, `Cargo.toml`, `Cargo.lock`, `README.md`, `DEVAM.md`, `build.cmd`, `test.cmd`, `run.cmd`,
-`mihon-rs.exe`) + `mihon-main.zip` (orijinal Mihon kaynağı).
+`mikeyomi.exe`) + `mikeyomi-main.zip` (orijinal Mikeyomi kaynağı).
 
-Dışarıda: `mihon-rs/target/` (~3 GB, yeniden derlenir), `%LOCALAPPDATA%\mihon-rs` kullanıcı verileri (repolar, kurulu
+Dışarıda: `mikeyomi/target/` (~3 GB, yeniden derlenir), `%LOCALAPPDATA%\mikeyomi` kullanıcı verileri (repolar, kurulu
 eklentiler, script eklentileri, ilerleme).

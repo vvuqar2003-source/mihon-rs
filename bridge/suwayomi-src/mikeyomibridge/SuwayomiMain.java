@@ -1,4 +1,4 @@
-﻿package mihonbridge;
+﻿package mikeyomibridge;
 
 import eu.kanade.tachiyomi.App;
 import eu.kanade.tachiyomi.AppModuleKt;
@@ -73,7 +73,7 @@ import xyz.nulldev.ts.config.ConfigManagerModuleKt;
 import xyz.nulldev.ts.config.GlobalConfigManager;
 
 /**
- * Persistent worker that runs Mihon/Keiyoushi extension jars on the embedded Suwayomi runtime
+ * Persistent worker that runs Mikeyomi/Keiyoushi extension jars on the embedded Suwayomi runtime
  * (Suwayomi-Server's AndroidCompat + source-api) without starting the Suwayomi web server.
  *
  * <p>Protocol: one JSON request per stdin line, one JSON response per stdout line:
@@ -205,7 +205,7 @@ public final class SuwayomiMain {
             System.exit(0);
         } catch (Throwable error) {
             System.err.println("ERROR: " + userMessage(error));
-            if (System.getenv("MIHON_BRIDGE_DEBUG") != null) {
+            if (System.getenv("MIKEYOMI_BRIDGE_DEBUG") != null) {
                 error.printStackTrace();
             }
             System.exit(1);
@@ -242,7 +242,7 @@ public final class SuwayomiMain {
             } catch (Throwable error) {
                 System.err.println("[suwayomi] main looper stopped: " + error);
             }
-        }, "mihon-main-looper");
+        }, "mikeyomi-main-looper");
         looperThread.setDaemon(true);
         looperThread.start();
         Thread.sleep(150);
@@ -298,7 +298,7 @@ public final class SuwayomiMain {
     }
 
     /**
-     * When the mihon-rs window is connected as a captcha UI client, an Activity must be reported as
+     * When the mikeyomi window is connected as a captcha UI client, an Activity must be reported as
      * "resumed" so TachiyomiX's captcha overlay (which shows the WebView for interactive Turnstile
      * challenges) accepts the foreground Activity instead of failing with "Captcha needs interaction,
      * but the app isn't in the foreground". We register a fake Activity through the Application's
@@ -331,7 +331,7 @@ public final class SuwayomiMain {
                         return;
                     }
                 }
-            }, "mihon-captcha-activity");
+            }, "mikeyomi-captcha-activity");
             thread.setDaemon(true);
             thread.start();
         } catch (Throwable error) {

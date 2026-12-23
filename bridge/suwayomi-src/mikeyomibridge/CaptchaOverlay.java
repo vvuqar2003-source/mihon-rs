@@ -1,4 +1,4 @@
-﻿package mihonbridge;
+﻿package mikeyomibridge;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -17,7 +17,7 @@ import kotlinx.serialization.json.JsonObject;
 import kotlinx.serialization.json.JsonPrimitive;
 
 /**
- * Streams screenshots of an interactive Cloudflare Turnstile challenge to the mihon-rs window
+ * Streams screenshots of an interactive Cloudflare Turnstile challenge to the mikeyomi window
  * while the extension's captcha dialog is shown, forwards the user's clicks back, and feeds the
  * resulting token (or error) into TachiyomiX's existing {@code turnstileBridge} JavaScript bridge.
  *
@@ -26,7 +26,7 @@ import kotlinx.serialization.json.JsonPrimitive;
  * only supplies the Turnstile options (sitekey/action/cData/theme) and receives the final bridge
  * message. See {@link RealBrowserCaptcha} for why CEF itself cannot pass the interactive check.
  *
- * <p>Wire protocol (TCP 127.0.0.1:$MIHON_CAPTCHA_PORT):
+ * <p>Wire protocol (TCP 127.0.0.1:$MIKEYOMI_CAPTCHA_PORT):
  *   Java -> Rust: [u32 BE len][u8 kind=1][i32 BE cropX][i32 BE cropY][i32 BE width][i32 BE height][JPEG bytes]
  *   Rust -> Java: text lines: "click <x> <y>" (image pixel coordinates) or "cancel"
  */
@@ -44,7 +44,7 @@ public final class CaptchaOverlay {
     }
 
     static void initFromEnv() {
-        String value = System.getenv("MIHON_CAPTCHA_PORT");
+        String value = System.getenv("MIKEYOMI_CAPTCHA_PORT");
         if (value != null && !value.trim().isEmpty()) {
             try {
                 port = Integer.parseInt(value.trim());
@@ -81,7 +81,7 @@ public final class CaptchaOverlay {
             }
             running.set(true);
         }
-        Thread thread = new Thread(CaptchaOverlay::runOverlay, "mihon-captcha-overlay");
+        Thread thread = new Thread(CaptchaOverlay::runOverlay, "mikeyomi-captcha-overlay");
         thread.setDaemon(true);
         thread.start();
     }
@@ -174,7 +174,7 @@ public final class CaptchaOverlay {
                 client.setTcpNoDelay(true);
                 socket = client;
                 out = client.getOutputStream();
-                Thread reader = new Thread(() -> readCommands(client), "mihon-captcha-cmd");
+                Thread reader = new Thread(() -> readCommands(client), "mikeyomi-captcha-cmd");
                 reader.setDaemon(true);
                 reader.start();
                 return true;

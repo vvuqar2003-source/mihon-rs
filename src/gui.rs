@@ -81,10 +81,10 @@ pub fn run_with_local(library: PathBuf, initial_local: Vec<PathBuf>) -> Result<(
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1000.0, 600.0])
         .with_min_inner_size([760.0, 480.0])
-        .with_app_id("mihon-rs")
+        .with_app_id("mikeyomi")
         .with_icon(std::sync::Arc::new(app_icon()))
-        .with_title("mihon-rs");
-    if std::env::var_os("MIHON_RS_TEST_OFFSCREEN").is_some() {
+        .with_title("Mikeyomi");
+    if std::env::var_os("MIKEYOMI_TEST_OFFSCREEN").is_some() {
         viewport = viewport
             .with_position([-3000.0, -3000.0])
             .with_active(false)
@@ -97,7 +97,7 @@ pub fn run_with_local(library: PathBuf, initial_local: Vec<PathBuf>) -> Result<(
         ..Default::default()
     };
     eframe::run_native(
-        "mihon-rs",
+        "Mikeyomi",
         options,
         Box::new(move |cc| Ok(Box::new(ReaderApp::new(cc, library, initial_local)))),
     )
@@ -1547,7 +1547,7 @@ impl ReaderApp {
         app.reload_library();
         app.rebuild_online_sources();
         // Debug/testing hook (used by offscreen smoke tests and UI screenshots).
-        if let Ok(page) = std::env::var("MIHON_RS_TEST_PAGE") {
+        if let Ok(page) = std::env::var("MIKEYOMI_TEST_PAGE") {
             match page.as_str() {
                 "settings" => {
                     app.tab = Tab::More;
@@ -1559,7 +1559,7 @@ impl ReaderApp {
             }
         }
         #[cfg(translation)]
-        if let Ok(spec) = std::env::var("MIHON_RS_TEST_DETAIL_DOWNLOADED") {
+        if let Ok(spec) = std::env::var("MIKEYOMI_TEST_DETAIL_DOWNLOADED") {
             let (manga, chapter) = if let Some((m, c)) = spec.split_once('|') {
                 (m.to_string(), c.to_string())
             } else if spec.is_empty() {
@@ -1588,7 +1588,7 @@ impl ReaderApp {
                         app.selected_chapter = None;
                         app.reader_open = false;
                         app.tab = Tab::Library;
-                        if std::env::var_os("MIHON_RS_TEST_BATCH_TRANSLATE").is_some() {
+                        if std::env::var_os("MIKEYOMI_TEST_BATCH_TRANSLATE").is_some() {
                             app.toggle_chapter_batch_translation(
                                 &cc.egui_ctx,
                                 manga_idx,
@@ -1600,7 +1600,7 @@ impl ReaderApp {
             }
         }
         #[cfg(translation)]
-        if let Ok(spec) = std::env::var("MIHON_RS_TEST_OPEN_DOWNLOADED") {
+        if let Ok(spec) = std::env::var("MIKEYOMI_TEST_OPEN_DOWNLOADED") {
             let (manga, chapter) = if let Some((m, c)) = spec.split_once('|') {
                 (m.to_string(), c.to_string())
             } else if spec.is_empty() {
@@ -1623,17 +1623,17 @@ impl ReaderApp {
                 };
                 if !chapter.is_empty() {
                     app.open_downloaded_chapter(&cc.egui_ctx, &manga, &chapter);
-                    if std::env::var_os("MIHON_RS_TEST_TRANSLATE").is_some() {
+                    if std::env::var_os("MIKEYOMI_TEST_TRANSLATE").is_some() {
                         app.toggle_translation(&cc.egui_ctx);
                     }
-                    if let Ok(page) = std::env::var("MIHON_RS_TEST_JUMP_PAGE") {
+                    if let Ok(page) = std::env::var("MIKEYOMI_TEST_JUMP_PAGE") {
                         if let Ok(page) = page.parse::<usize>() {
                             if page >= 1 {
                                 app.jump_to_page(&cc.egui_ctx, page - 1);
                             }
                         }
                     }
-                    if std::env::var_os("MIHON_RS_TEST_PAGE_PICKER").is_some() {
+                    if std::env::var_os("MIKEYOMI_TEST_PAGE_PICKER").is_some() {
                         let total = app.chapter().map_or(0, |chapter| chapter.pages.len());
                         if total > 0 {
                             let current = app.reader_current_page_index().min(total - 1);
@@ -1838,7 +1838,7 @@ impl ReaderApp {
                         ctx.request_repaint();
                         continue;
                     }
-                    if let Ok(save_path) = std::env::var("MIHON_RS_TEST_TRANSLATE_SAVE") {
+                    if let Ok(save_path) = std::env::var("MIKEYOMI_TEST_TRANSLATE_SAVE") {
                         let _ = page.image.save(&save_path);
                     }
                     let size = [page.image.width() as usize, page.image.height() as usize];
@@ -2688,7 +2688,7 @@ impl ReaderApp {
                             apk_bridge::save_source_cache_entry(&pkg, entry.version_code, list);
                         }
                     } else if let Err(error) = &result {
-                        eprintln!("[mihon-rs] cannot list sources of {pkg}: {error}");
+                        eprintln!("[mikeyomi] cannot list sources of {pkg}: {error}");
                     }
                     self.apk_sources.insert(pkg, result);
                     self.rebuild_online_sources();
@@ -4364,7 +4364,7 @@ impl ReaderApp {
         self.page_error = None;
         self.page_loading = false;
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
-            "{} | mihon-rs",
+            "{} | Mikeyomi",
             self.mangas[index].name
         )));
         if self.mangas[index].online_source.is_some() && self.mangas[index].chapters.is_none() {
@@ -4460,7 +4460,7 @@ impl ReaderApp {
         self.webtoon_focus = 0;
         self.webtoon_session += 1;
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
-            "{chapter_name} - {manga_name} | mihon-rs"
+            "{chapter_name} - {manga_name} | Mikeyomi"
         )));
         if let Some(url) = online_url {
             self.page = page;
@@ -6130,7 +6130,7 @@ impl ReaderApp {
         self.page_error = None;
         self.page_loading = false;
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
-            "{} | mihon-rs",
+            "{} | Mikeyomi",
             result.title
         )));
         self.fetch_online_chapters(ctx, manga_idx, source, result.url.clone(), result.title.clone());
@@ -6184,7 +6184,7 @@ impl ReaderApp {
                 self.page_error = None;
                 self.page_loading = false;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
-                    "{manga_name} | mihon-rs"
+                    "{manga_name} | Mikeyomi"
                 )));
                 self.open_chapter(ctx, chapter_idx, page);
                 return;
@@ -6208,7 +6208,7 @@ impl ReaderApp {
                     self.pending_history_open =
                         Some((idx, chapter_name.to_string(), page));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
-                        "{manga_name} | mihon-rs"
+                        "{manga_name} | Mikeyomi"
                     )));
                     self.fetch_online_chapters(
                         ctx,
@@ -6266,7 +6266,7 @@ impl ReaderApp {
         self.page_loading = false;
         self.pending_history_open = Some((idx, chapter_name.to_string(), page));
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
-            "{manga_name} | mihon-rs"
+            "{manga_name} | Mikeyomi"
         )));
         self.fetch_online_chapters(
             ctx,
@@ -6518,7 +6518,7 @@ impl ReaderApp {
         }
     }
 
-    // ==================================================================== Mihon UI helpers
+    // ==================================================================== Mikeyomi UI helpers
 
     fn pal(&self) -> Palette {
         desktop::palette(&self.settings)
@@ -6601,7 +6601,7 @@ impl ReaderApp {
 
     /// Returns the extension's cached icon texture, or starts an asynchronous fetch/disk-cache
     /// load and returns None until it is ready. Icons are keyed by package name and cached under
-    /// `%LOCALAPPDATA%\mihon-rs\icons`.
+    /// `%LOCALAPPDATA%\mikeyomi\icons`.
     fn extension_icon_texture(
         &mut self,
         ctx: &egui::Context,
@@ -7566,7 +7566,7 @@ impl ReaderApp {
             self.batch_dialog = None;
             self.batch_confirm = None;
         }
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title("mihon-rs".to_string()));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title("Mikeyomi".to_string()));
     }
 
     fn finish_details(&mut self, ctx: &egui::Context, manga_idx: usize, actions: desktop::DetailActions) {
@@ -9276,7 +9276,7 @@ impl ReaderApp {
                                 ui.add_space(10.0);
                                 ui.vertical(|ui| {
                                     ui.label(
-                                        egui::RichText::new("mihon-rs")
+                                        egui::RichText::new("Mikeyomi")
                                             .font(ui_theme::font_bold(24.0))
                                             .color(pal.on_surface),
                                     );
@@ -10438,7 +10438,7 @@ impl ReaderApp {
                             ui.add_space(10.0);
                             ui.vertical(|ui| {
                                 ui.label(egui::RichText::new(crate::i18n::t("Koyu tema")).font(ui_theme::font_medium(15.0)).color(pal.on_surface));
-                                ui.label(egui::RichText::new(crate::i18n::t("Mihon'un varsayılan koyu renk şeması; kapatınca açık tema")).font(ui_theme::font_regular(12.0)).color(pal.on_surface_variant));
+                                ui.label(egui::RichText::new(crate::i18n::t("Mikeyomi'un varsayılan koyu renk şeması; kapatınca açık tema")).font(ui_theme::font_regular(12.0)).color(pal.on_surface_variant));
                             });
                         });
                     });
@@ -11048,7 +11048,7 @@ impl ReaderApp {
                         egui::Color32::WHITE,
                     );
                     ui.add_space(10.0);
-                    ui.label(egui::RichText::new("Mihon RS").font(ui_theme::font_bold(24.0)).color(pal.on_surface));
+                    ui.label(egui::RichText::new("Mikeyomi").font(ui_theme::font_bold(24.0)).color(pal.on_surface));
                     ui.label(
                         egui::RichText::new(crate::trf!(
                             "Sürüm {}  •  Rust + egui",
@@ -11061,11 +11061,14 @@ impl ReaderApp {
                 });
                 ui.add_space(16.0);
                 settings_card(ui, &pal, |ui| {
-                    ui.label(egui::RichText::new(crate::i18n::t("Mihon (Tachiyomi) PC portu")).font(ui_theme::font_medium(15.0)).color(pal.on_surface));
+                    ui.label(egui::RichText::new(crate::trf!("Masaüstü manga okuyucu", "Desktop manga reader")).font(ui_theme::font_medium(15.0)).color(pal.on_surface));
                     ui.add_space(4.0);
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(crate::i18n::t("Mihon uygulamasının Material 3 arayüzü, renk şeması (TachiyomiColorScheme), kütüphane düzeni, bölüm tanıma ve okuyucu mantığı Rust ile masaüstüne taşındı. Android eklentileri (APK/JAR) gömülü Suwayomi-Server + AndroidCompat çalışma zamanı ile çalışır; Cloudflare Turnstile doğrulaması görünmez bir yardımcı tarayıcıda çözülür ve sonuç mihon-rs penceresindeki captcha katmanına iletilir."))
+                            egui::RichText::new(crate::trf!(
+                                "Mikeyomi; yerel manga kütüphanesi, bölüm tanıma, okuyucu, indirme ve çeviri özelliklerini tek masaüstü uygulamasında birleştirir. Android eklentileri (APK/JAR) gömülü Suwayomi-Server + AndroidCompat çalışma zamanı ile çalışır; Cloudflare Turnstile doğrulaması görünmez bir yardımcı tarayıcıda çözülür ve sonuç Mikeyomi penceresindeki captcha katmanına iletilir.",
+                                "Mikeyomi brings a local manga library, chapter recognition, reader, downloads and translation together in one desktop app. Android extensions (APK/JAR) run on the embedded Suwayomi-Server + AndroidCompat runtime; Cloudflare Turnstile verification is solved in an invisible helper browser and passed to the captcha layer in the Mikeyomi window."
+                            ))
                                 .font(ui_theme::font_regular(13.0))
                                 .color(pal.on_surface_variant),
                         )
@@ -11094,7 +11097,10 @@ impl ReaderApp {
                     ui.add_space(4.0);
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(crate::i18n::t("• Mihon / Tachiyomi — Apache License 2.0\n• Suwayomi-Server & AndroidCompat — MPL 2.0 (değiştirilmiş dosyalar kaynak kodda belirtilmiştir)\n• egui / eframe — MIT / Apache-2.0"))
+                            egui::RichText::new(crate::trf!(
+                                "• Suwayomi-Server & AndroidCompat — MPL 2.0 (değiştirilmiş dosyalar kaynak kodda belirtilmiştir)\n• egui / eframe — MIT / Apache-2.0\n• Diğer bileşenler ve lisanslar: THIRD_PARTY_NOTICES.md",
+                                "• Suwayomi-Server & AndroidCompat — MPL 2.0 (modified files are noted in the source code)\n• egui / eframe — MIT / Apache-2.0\n• Other components and licenses: THIRD_PARTY_NOTICES.md"
+                            ))
                                 .font(ui_theme::font_regular(13.0))
                                 .color(pal.on_surface_variant),
                         )
@@ -11108,7 +11114,7 @@ impl ReaderApp {
     // ==================================================================== Reader
 
     fn reader_top_bar_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let pal = Palette::mihon_dark();
+        let pal = Palette::mikeyomi_dark();
         let chapter_title = self
             .selected_chapter
             .and_then(|ci| self.chapter_at(ci))
@@ -11236,8 +11242,8 @@ impl ReaderApp {
             let title = self
                 .selected_manga
                 .and_then(|idx| self.mangas.get(idx))
-                .map(|manga| format!("{} | mihon-rs", manga.name))
-                .unwrap_or_else(|| "mihon-rs".to_string());
+                .map(|manga| format!("{} | Mikeyomi", manga.name))
+                .unwrap_or_else(|| "Mikeyomi".to_string());
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
         } else {
             if open_page_picker {
@@ -11251,7 +11257,7 @@ impl ReaderApp {
     }
 
     fn reader_bottom_bar_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let pal = Palette::mihon_dark();
+        let pal = Palette::mikeyomi_dark();
         let chapter_count = self
             .selected_manga
             .and_then(|m| self.mangas.get(m))
@@ -11366,7 +11372,7 @@ impl ReaderApp {
         let mut nav = 0;
         let avail = ui.available_size();
         if self.reading_mode == ReadingMode::Webtoon {
-            let pal = Palette::mihon_dark();
+            let pal = Palette::mikeyomi_dark();
             let total = self.chapter().map_or(0, |c| c.pages.len());
             if total == 0 {
                 let (message, color) = if self.loading_pages.is_some() {
@@ -11774,7 +11780,7 @@ impl ReaderApp {
                 nav |= click_zones(ui, rect, reverse);
             }
         } else {
-            let pal = Palette::mihon_dark();
+            let pal = Palette::mikeyomi_dark();
             let (message, color) = if self.loading_pages.is_some() {
                 (crate::i18n::t("Sayfalar yükleniyor...").to_string(), pal.on_surface_variant)
             } else if self.page_loading {
@@ -11798,7 +11804,7 @@ impl ReaderApp {
         }
         #[cfg(translation)]
         {
-            let pal = Palette::mihon_dark();
+            let pal = Palette::mikeyomi_dark();
             if self.translation_enabled {
                 if let Some(key) = self.current_translation_key() {
                     let status: Option<(String, egui::Color32)> =
@@ -11965,7 +11971,7 @@ fn translation_progress_chip(ui: &mut egui::Ui, pal: &Palette, info: ChapterTran
 
 
 // ============================================================================================
-// Free helpers used by the Mihon-styled screens
+// Free helpers used by the Mikeyomi-styled screens
 // ============================================================================================
 
 fn screen_top_bar(
@@ -13850,7 +13856,7 @@ impl eframe::App for ReaderApp {
                 self.handle_keys(ctx);
             }
             if self.reader_open {
-                let reader_pal = if self.settings.desktop { desktop::reader_palette(&self.settings) } else { Palette::mihon_dark() };
+                let reader_pal = if self.settings.desktop { desktop::reader_palette(&self.settings) } else { Palette::mikeyomi_dark() };
                 egui::TopBottomPanel::top("reader_top")
                     .exact_height(54.0)
                     .frame(
@@ -13902,13 +13908,13 @@ impl eframe::App for ReaderApp {
                     .show(ctx, |ui| self.reader_pages_ui(ui, ctx));
             }
             if self.reader_open && self.page_picker_open {
-                self.page_picker_dialog(ctx, &Palette::mihon_dark());
+                self.page_picker_dialog(ctx, &Palette::mikeyomi_dark());
             }
         }
         if !self.reader_open {
             let pal = self.pal();
             if !pal.desktop && self.show_bottom_nav() {
-                egui::TopBottomPanel::bottom("mihon_nav")
+                egui::TopBottomPanel::bottom("mikeyomi_nav")
                     .exact_height(76.0)
                     .frame(
                         egui::Frame::none()
@@ -14237,7 +14243,7 @@ mod tests {
             format!("{}/2.png", server.base),
             format!("{}/3.png", server.base),
         ];
-        let manga = "__mihon_job_test_manga__".to_string();
+        let manga = "__mikeyomi_job_test_manga__".to_string();
         let chapter = "__Bölüm test__".to_string();
         // Simulate a previous interrupted attempt that already saved page 1.
         let staging = downloads::prepare_staging(&manga, &chapter, &pages).unwrap();
@@ -14250,7 +14256,7 @@ mod tests {
             chapter_memo: String::new(),
             known_pages: pages.clone(),
         };
-        let root = std::env::temp_dir().join(format!("mihon-job-test-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("mikeyomi-job-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let (tx, rx) = mpsc::channel();
         let ctx = egui::Context::default();

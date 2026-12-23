@@ -1,4 +1,4 @@
-package mihonbridge;
+package mikeyomibridge;
 
 import java.util.List;
 import kotlin.coroutines.CoroutineContext;
@@ -49,7 +49,7 @@ public final class InlineMainDispatcherFactory implements MainDispatcherFactory 
 
         @Override
         public String toString() {
-            return "Dispatchers.Main[mihon-inline]";
+            return "Dispatchers.Main[mikeyomi-inline]";
         }
     }
 }

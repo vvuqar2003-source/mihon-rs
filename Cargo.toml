@@ -1,8 +1,8 @@
 [package]
-name = "mihon-rs"
+name = "mikeyomi"
 version = "0.3.1"
 edition = "2021"
-description = "Desktop port of Mihon's local library, chapter recognition, reader core and on-device translation"
+description = "Desktop manga library, chapter recognition, reader, downloads and on-device translation"
 license = "Apache-2.0"
 
 [dependencies]

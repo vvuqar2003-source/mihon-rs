@@ -1,8 +1,8 @@
 //! Runs Android/JVM extension jars (the repository's `jarUrl` artifact, plain JVM class files)
-//! through the Java bridge in `bridge/`: `mihonbridge.Main --server` is kept alive as a single
+//! through the Java bridge in `bridge/`: `mikeyomibridge.Main --server` is kept alive as a single
 //! worker process and answers line-based JSON requests, so the JVM is started once per app run
 //! instead of once per call. Extension jars and source instances are cached inside the worker
-//! (see `bridge/src/mihonbridge/Main.java`).
+//! (see `bridge/src/mikeyomibridge/Main.java`).
 
 use crate::script::{ScriptChapter, SearchResult};
 use serde_json::{json, Value};
@@ -89,7 +89,7 @@ fn find_java(bridge_dir: &Path) -> Result<PathBuf, String> {
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         let dev = PathBuf::from(&local)
-            .join("mihon-rs-tools")
+            .join("mikeyomi-tools")
             .join("jre")
             .join("jre-21.0.5")
             .join("bin")
@@ -162,7 +162,7 @@ impl Worker {
                     classpath_sep,
                     suwayomi_jar.display()
                 ),
-                "mihonbridge.SuwayomiMain",
+                "mikeyomibridge.SuwayomiMain",
             )
         } else {
             (
@@ -172,7 +172,7 @@ impl Worker {
                     classpath_sep,
                     bridge_dir.join("libs").join("*").display()
                 ),
-                "mihonbridge.Main",
+                "mikeyomibridge.Main",
             )
         };
         let mut command = Command::new(&java);
@@ -208,7 +208,7 @@ impl Worker {
         // When the GUI window is running it listens for the worker's captcha overlay stream;
         // CLI runs have no listener, so the worker keeps failing interactive captchas fast.
         if let Some(port) = crate::captcha::port() {
-            command.env("MIHON_CAPTCHA_PORT", port.to_string());
+            command.env("MIKEYOMI_CAPTCHA_PORT", port.to_string());
         }
         let mut child = command
             .spawn()
@@ -222,7 +222,7 @@ impl Worker {
             .take()
             .ok_or("Java bridge stdout was not piped")?;
         if let Some(stderr) = child.stderr.take() {
-            let verbose = std::env::var_os("MIHON_BRIDGE_LOG").is_some();
+            let verbose = std::env::var_os("MIKEYOMI_BRIDGE_LOG").is_some();
             thread::spawn(move || {
                 // Drain stderr so extension logging can never block the worker on a full pipe.
                 for line in BufReader::new(stderr).lines().map_while(Result::ok) {
@@ -319,10 +319,10 @@ fn touch_worker_activity() {
 
 /// The Java worker keeps ~50-90 MB resident while it runs; after a period without online
 /// requests it is shut down again so the app returns to its Rust-only memory footprint. The next
-/// online request transparently starts a fresh worker. `MIHON_BRIDGE_IDLE_SECS` overrides the
+/// online request transparently starts a fresh worker. `MIKEYOMI_BRIDGE_IDLE_SECS` overrides the
 /// timeout (0 disables the idle shutdown).
 fn worker_idle_timeout() -> Option<Duration> {
-    let secs = std::env::var("MIHON_BRIDGE_IDLE_SECS")
+    let secs = std::env::var("MIKEYOMI_BRIDGE_IDLE_SECS")
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
         .unwrap_or(30);
@@ -702,7 +702,7 @@ pub fn manga_cover(jar: &Path, source_index: usize, manga_url: &str) -> Result<S
 /// client so extension/site cookies, User-Agent and Cloudflare challenges are handled.
 pub fn fetch_url(url: &str) -> Result<Vec<u8>, String> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let dir = std::env::temp_dir().join("mihon-rs");
+    let dir = std::env::temp_dir().join("mikeyomi");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create temp dir: {e}"))?;
     let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
     let out = dir.join(format!("bridge-url-{}-{unique}.bin", std::process::id()));
@@ -739,7 +739,7 @@ pub fn fetch_image(
 ) -> Result<FetchedImage, String> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let jar = jar_path(jar)?;
-    let dir = std::env::temp_dir().join("mihon-rs");
+    let dir = std::env::temp_dir().join("mikeyomi");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create temp dir: {e}"))?;
     let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
     let out = dir.join(format!("bridge-image-{}-{unique}.bin", std::process::id()));

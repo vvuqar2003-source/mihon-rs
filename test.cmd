@@ -1,6 +1,6 @@
 @echo off
 setlocal
-set "MINGW=%LOCALAPPDATA%\mihon-rs-tools\mingw64\bin"
+set "MINGW=%LOCALAPPDATA%\mikeyomi-tools\mingw64\bin"
 if exist "%MINGW%\as.exe" set "PATH=%MINGW%;%PATH%"
 set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
 cd /d "%~dp0"

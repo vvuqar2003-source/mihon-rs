@@ -1,4 +1,4 @@
-// MangaDex example extension for mihon-rs (native Rhai script, runs on the PC).
+// MangaDex example extension for mikeyomi (native Rhai script, runs on the PC).
 // Uses the public MangaDex API (https://api.mangadex.org/docs/).
 
 const API = "https://api.mangadex.org";

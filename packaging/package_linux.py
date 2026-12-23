@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Assemble the Linux x64 release tarball (mihon-rs + translation models + bridge runtime + Linux JRE + docs).
+"""Assemble the Linux x64 release tarball (mikeyomi + translation models + bridge runtime + Linux JRE + docs).
 
 Typical use:
   * On Linux (after bridge/build_bridge.sh and bridge/build_suwayomi.sh):
-      python3 packaging/package_linux.py --binary target/release/mihon-rs --jre-from bridge/jre --skip-bridge-populate
+      python3 packaging/package_linux.py --binary target/release/mikeyomi --jre-from bridge/jre --skip-bridge-populate
   * Cross-packaging from Windows (bridge/ contains compiled Java classes and the runtime JAR):
-      python3 packaging/package_linux.py --binary target-linux/x86_64-unknown-linux-gnu/release/mihon-rs \
+      python3 packaging/package_linux.py --binary target-linux/x86_64-unknown-linux-gnu/release/mikeyomi \
           --suwayomi-tarball path/to/Suwayomi-Server-v2.4.2373-linux-x64.tar.gz
 
-The script only needs Python 3; it sets executable bits (mihon-rs, run.sh, JRE java/jspawnhelper)
-and writes dist/mihon-rs-linux-x64-<version>.tar.gz + -SHA256SUMS.txt.
+The script only needs Python 3; it sets executable bits (mikeyomi, run.sh, JRE java/jspawnhelper)
+and writes dist/mikeyomi-linux-x64-<version>.tar.gz + -SHA256SUMS.txt.
 """
 
 import argparse
@@ -20,9 +20,9 @@ import tarfile
 import time
 
 VERSION = "0.3.1"
-NAME = "mihon-rs-linux-x64"
+NAME = "mikeyomi-linux-x64"
 SUWAYOMI_PREFIX = "Suwayomi-Server-v2.4.2373-linux-x64/jre/"
-EXEC_FILES = {"mihon-rs", "run.sh", "bridge/jre/bin/java", "bridge/jre/lib/jspawnhelper"}
+EXEC_FILES = {"mikeyomi", "run.sh", "bridge/jre/bin/java", "bridge/jre/lib/jspawnhelper"}
 DOCS = [
     "README.md",
     "README.en.md",
@@ -72,14 +72,14 @@ def build_stage(root, stage, args):
     if os.path.isdir(stage):
         shutil.rmtree(stage)
     os.makedirs(stage, exist_ok=True)
-    shutil.copy2(args.binary, os.path.join(stage, "mihon-rs"))
+    shutil.copy2(args.binary, os.path.join(stage, "mikeyomi"))
     shutil.copy2(os.path.join(root, "run.sh"), os.path.join(stage, "run.sh"))
     for doc in DOCS:
         path = os.path.join(root, doc)
         if os.path.isfile(path):
             shutil.copy2(path, os.path.join(stage, doc))
     with open(os.path.join(stage, "VERSION.txt"), "w", encoding="utf-8", newline="\n") as f:
-        f.write(f"mihon-rs {VERSION}\nPlatform: Linux x64\n")
+        f.write(f"mikeyomi {VERSION}\nPlatform: Linux x64\n")
     lib = os.path.join(stage, "library")
     os.makedirs(lib, exist_ok=True)
     with open(os.path.join(lib, "OKUBENI.txt"), "w", encoding="utf-8", newline="\n") as f:
@@ -178,7 +178,7 @@ def build_tar(stage, out, sums):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--binary", required=True, help="path to the Linux x86_64 mihon-rs executable")
+    parser.add_argument("--binary", required=True, help="path to the Linux x86_64 mikeyomi executable")
     parser.add_argument("--models", help="translation models directory to bundle (default: ./models)")
     parser.add_argument("--suwayomi-tarball", help="official Suwayomi-Server-v2.4.2373-linux-x64.tar.gz (for the Linux JRE)")
     parser.add_argument("--jre-from", help="existing Linux JRE directory (used with --skip-bridge-populate)")

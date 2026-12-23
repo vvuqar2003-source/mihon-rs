@@ -2,7 +2,7 @@
 //!
 //! Files are split into N byte ranges using HTTP `Range: bytes=start-end` requests, downloaded in
 //! parallel over separate connections and merged in order. Completed chunks are persisted under
-//! `%LOCALAPPDATA%\mihon-rs\download_parts\<url-hash>\` so a cancelled or interrupted download
+//! `%LOCALAPPDATA%\mikeyomi\download_parts\<url-hash>\` so a cancelled or interrupted download
 //! resumes from the chunks that already finished. Servers without Range support (or a single
 //! connection setting) transparently fall back to a normal GET.
 

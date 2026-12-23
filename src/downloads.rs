@@ -1,5 +1,5 @@
 //! Offline chapter downloads: CBZ files stored under
-//! `%LOCALAPPDATA%\mihon-rs\downloads\<manga>\<chapter>.cbz` (Mihon's download layout).
+//! `%LOCALAPPDATA%\mikeyomi\downloads\<manga>\<chapter>.cbz` (Mikeyomi's download layout).
 //!
 //! Folder/file names are percent-encoded for characters Windows does not allow in file names
 //! (`<>:"/\|?*%` and control characters) so the original manga/chapter names can be recovered
@@ -434,7 +434,7 @@ mod tests {
 
     #[test]
     fn write_scan_and_remove_cbz() {
-        let root = std::env::temp_dir().join(format!("mihon-dl-test-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("mikeyomi-dl-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let png = {
             let img = image::RgbaImage::from_pixel(2, 3, image::Rgba([10, 20, 30, 255]));
@@ -459,7 +459,7 @@ mod tests {
 
     #[test]
     fn forgetting_a_series_removes_its_archives_and_staging_only() {
-        let temp = std::env::temp_dir().join(format!("mihon-forget-{}", std::process::id()));
+        let temp = std::env::temp_dir().join(format!("mikeyomi-forget-{}", std::process::id()));
         let root = temp.join("chapters");
         let resume = temp.join("resume");
         let title = "An / example";
@@ -480,7 +480,7 @@ mod tests {
 
     #[test]
     fn staging_resumes_saved_pages_and_builds_cbz() {
-        let root = std::env::temp_dir().join(format!("mihon-stage-test-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("mikeyomi-stage-test-{}", std::process::id()));
         let staging = root.join("stage");
         let out_dir = root.join("out");
         let _ = fs::remove_dir_all(&root);

@@ -1,4 +1,4 @@
-package mihonbridge;
+package mikeyomibridge;
 
 import com.sun.jna.platform.win32.User32;
 import com.sun.jna.ptr.IntByReference;
@@ -45,7 +45,7 @@ import kotlinx.serialization.json.JsonPrimitive;
  *
  * <p>This helper launches the browser with a throw-away profile, hides its window from the
  * taskbar/Alt-Tab and moves it off-screen, injects a copy of the TachiyomiX Turnstile page into
- * the extension's origin through the DevTools protocol, streams screenshots to the mihon-rs
+ * the extension's origin through the DevTools protocol, streams screenshots to the mikeyomi
  * overlay and forwards the user's clicks. The resulting token (or error code) is returned to
  * {@link CaptchaOverlay}, which hands it to the extension's existing JavaScript bridge.
  */
@@ -121,13 +121,13 @@ final class RealBrowserCaptcha {
 
         private static String injectBridgeShim(String html) {
             String shim = "<script>\n"
-                    + "window.__mihon = { token: null, error: null, show: false, hide: false, events: [] };\n"
+                    + "window.__mikeyomi = { token: null, error: null, show: false, hide: false, events: [] };\n"
                     + "window.turnstileBridge = { postMessage: function(m) {\n"
                     + "  m = String(m);\n"
-                    + "  if (m.indexOf('token:') === 0) { window.__mihon.token = m.substring(6); window.__mihon.events.push('token'); }\n"
-                    + "  else if (m.indexOf('error:') === 0) { window.__mihon.error = m.substring(6); window.__mihon.events.push('error'); }\n"
-                    + "  else if (m === 'show') { window.__mihon.show = true; window.__mihon.events.push('show'); }\n"
-                    + "  else if (m === 'hide') { window.__mihon.hide = true; window.__mihon.events.push('hide'); }\n"
+                    + "  if (m.indexOf('token:') === 0) { window.__mikeyomi.token = m.substring(6); window.__mikeyomi.events.push('token'); }\n"
+                    + "  else if (m.indexOf('error:') === 0) { window.__mikeyomi.error = m.substring(6); window.__mikeyomi.events.push('error'); }\n"
+                    + "  else if (m === 'show') { window.__mikeyomi.show = true; window.__mikeyomi.events.push('show'); }\n"
+                    + "  else if (m === 'hide') { window.__mikeyomi.hide = true; window.__mikeyomi.events.push('hide'); }\n"
                     + "} };\n"
                     + "</script>\n";
             String lower = html.toLowerCase(Locale.ROOT);
@@ -167,7 +167,7 @@ final class RealBrowserCaptcha {
                         // shutting down
                     }
                 }
-            }, "mihon-captcha-browser-cleanup"));
+            }, "mikeyomi-captcha-browser-cleanup"));
         } catch (Throwable ignored) {
             // ignore
         }
@@ -322,7 +322,7 @@ final class RealBrowserCaptcha {
             throw new IOException("no Chromium-based browser found");
         }
         System.err.println("[captcha] launching hidden browser: " + browser);
-        profileDir = Files.createTempDirectory("mihon-captcha-browser-").toFile();
+        profileDir = Files.createTempDirectory("mikeyomi-captcha-browser-").toFile();
         int debugPort;
         try (java.net.ServerSocket probe = new java.net.ServerSocket(0)) {
             debugPort = probe.getLocalPort();
@@ -367,7 +367,7 @@ final class RealBrowserCaptcha {
     }
 
     private static String findBrowser() {
-        String override = System.getenv("MIHON_CAPTCHA_BROWSER");
+        String override = System.getenv("MIKEYOMI_CAPTCHA_BROWSER");
         if (override != null && new File(override).isFile()) {
             return override;
         }
@@ -442,7 +442,7 @@ final class RealBrowserCaptcha {
                     return;
                 }
             }
-        }, "mihon-captcha-window");
+        }, "mikeyomi-captcha-window");
         thread.setDaemon(true);
         thread.start();
     }
@@ -725,7 +725,7 @@ final class RealBrowserCaptcha {
                     Thread.sleep(120);
                     String probe = null;
                     try {
-                        probe = evaluateString("String(typeof window.__mihon)");
+                        probe = evaluateString("String(typeof window.__mikeyomi)");
                     } catch (Throwable ignored) {
                         // verify again
                     }
@@ -744,10 +744,10 @@ final class RealBrowserCaptcha {
     }
 
     private PageState pollState() throws Exception {
-        String raw = evaluateString("JSON.stringify({t:(window.__mihon&&window.__mihon.token)||null,"
-                + "e:(window.__mihon&&window.__mihon.error)||null,"
-                + "s:!!(window.__mihon&&window.__mihon.show),"
-                + "h:!!(window.__mihon&&window.__mihon.hide)})");
+        String raw = evaluateString("JSON.stringify({t:(window.__mikeyomi&&window.__mikeyomi.token)||null,"
+                + "e:(window.__mikeyomi&&window.__mikeyomi.error)||null,"
+                + "s:!!(window.__mikeyomi&&window.__mikeyomi.show),"
+                + "h:!!(window.__mikeyomi&&window.__mikeyomi.hide)})");
         if (raw == null || raw.isEmpty()) {
             return null;
         }
