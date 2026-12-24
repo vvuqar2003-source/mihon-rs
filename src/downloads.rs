@@ -2,10 +2,11 @@
 //! `%LOCALAPPDATA%\mikeyomi\downloads\<manga>\<chapter>.cbz` (Mikeyomi's download layout).
 //!
 //! Folder/file names are percent-encoded for characters Windows does not allow in file names
-//! (`<>:"/\|?*%` and control characters) so the original manga/chapter names can be recovered
+//! (`<>:"/\|?*%`, control characters, trailing dots and spaces, reserved names) so the original manga/chapter names can be recovered
 //! when the downloads folder is scanned on the next start.
 
 pub mod location;
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -18,10 +19,9 @@ pub fn downloads_root() -> PathBuf {
         .join("downloads")
 }
 
-/// Encodes characters that are invalid (or reserved) in Windows file names as `%XX`.
-pub fn encode_name(name: &str) -> String {
+fn escape(name: &str) -> String {
     let mut out = String::new();
-    for ch in name.trim().chars() {
+    for ch in name.chars() {
         let byte = ch as u32;
         if byte < 0x20 || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '%')
         {
@@ -30,39 +30,84 @@ pub fn encode_name(name: &str) -> String {
             out.push(ch);
         }
     }
-    let trimmed = out.trim_end_matches(['.', ' ']).to_string();
-    if trimmed.is_empty() {
+    out
+}
+
+/// Device names Windows reserves, with or without an extension.
+fn is_reserved(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'))
+}
+
+/// Encodes whatever Windows does not allow in a file name as `%XX`: special characters, trailing
+/// dots and spaces, and the first letter of a reserved name.
+pub fn encode_name(name: &str) -> String {
+    let body = name.trim_end_matches(['.', ' ']);
+    let mut out = escape(body);
+    for byte in name[body.len()..].bytes() {
+        out.push_str(&format!("%{byte:02X}"));
+    }
+    if out.is_empty() {
         "x".to_string()
+    } else if is_reserved(&out) {
+        format!("%{:02X}{}", out.as_bytes()[0], &out[1..])
     } else {
-        let stem = trimmed.split('.').next().unwrap_or("").to_ascii_uppercase();
-        if matches!(
-            stem.as_str(),
-            "CON"
-                | "PRN"
-                | "AUX"
-                | "NUL"
-                | "COM1"
-                | "COM2"
-                | "COM3"
-                | "COM4"
-                | "COM5"
-                | "COM6"
-                | "COM7"
-                | "COM8"
-                | "COM9"
-                | "LPT1"
-                | "LPT2"
-                | "LPT3"
-                | "LPT4"
-                | "LPT5"
-                | "LPT6"
-                | "LPT7"
-                | "LPT8"
-                | "LPT9"
-        ) {
-            format!("_{trimmed}")
-        } else {
-            trimmed
+        out
+    }
+}
+
+/// What a file saved for `name` by versions up to 0.3.1 scans back as, when that differs: they
+/// dropped surrounding spaces and trailing dots and put `_` before reserved names.
+fn old_name(name: &str) -> Option<String> {
+    let escaped = escape(name.trim());
+    let old = match escaped.trim_end_matches(['.', ' ']) {
+        "" => "x".to_string(),
+        old if is_reserved(old) => format!("_{old}"),
+        old => old.to_string(),
+    };
+    Some(decode_name(&old)).filter(|old| old != name)
+}
+
+/// [`old_name`], unless the file could just as well belong to another of the `known` names.
+fn unambiguous_old_name(name: &str, known: &[&str]) -> Option<String> {
+    let old = old_name(name)?;
+    let shared = known
+        .iter()
+        .any(|&other| other != name && (other == old || old_name(other).as_deref() == Some(&old)));
+    (!shared).then_some(old)
+}
+
+/// Files downloads saved by older versions under the names the app knows them by. The files stay
+/// where they are, and one that could belong to several titles or chapters keeps its scanned name.
+pub fn adopt_old_names(
+    files: &mut HashMap<(String, String), PathBuf>,
+    titles: &[&str],
+    listings: &[(&str, Vec<&str>)],
+) {
+    fn rename(files: &mut HashMap<(String, String), PathBuf>, from: (String, String), to: (String, String)) {
+        if !files.contains_key(&to) {
+            if let Some(path) = files.remove(&from) {
+                files.insert(to, path);
+            }
+        }
+    }
+    for title in titles {
+        if let Some(old) = unambiguous_old_name(title, titles) {
+            let chapters: Vec<_> = files.keys().filter(|(m, _)| *m == old).cloned().collect();
+            for from in chapters {
+                let to = (title.to_string(), from.1.clone());
+                rename(files, from, to);
+            }
+        }
+    }
+    for (title, chapters) in listings {
+        for chapter in chapters {
+            if let Some(old) = unambiguous_old_name(chapter, chapters) {
+                rename(files, (title.to_string(), old), (title.to_string(), chapter.to_string()));
+            }
         }
     }
 }
@@ -350,12 +395,13 @@ pub fn clear_staging(dir: &Path) {
     }
 }
 
-/// Only the active download root and private resume cache are eligible for removal.
-pub fn forget_series(root: &Path, name: &str) -> std::io::Result<()> {
-    forget_files(root, &staging_root(), name)
+/// Only the active download root and private resume cache are eligible for removal. `files` are the
+/// chapters known to belong to the series, which older versions may have saved under another name.
+pub fn forget_series(root: &Path, name: &str, files: &[PathBuf]) -> std::io::Result<()> {
+    forget_files(root, &staging_root(), name, files)
 }
 
-fn forget_files(root: &Path, resume: &Path, name: &str) -> std::io::Result<()> {
+fn forget_files(root: &Path, resume: &Path, name: &str, files: &[PathBuf]) -> std::io::Result<()> {
     let staging = resume.join(fnv1a_hex(name));
     if staging.try_exists()? {
         for entry in fs::read_dir(&staging)? {
@@ -376,11 +422,14 @@ fn forget_files(root: &Path, resume: &Path, name: &str) -> std::io::Result<()> {
         fs::remove_dir_all(staging)?;
     }
     if root == downloads_root() && !root.try_exists()? { return Ok(()); }
-    for file in try_scan(root)?.into_iter().filter(|item| item.manga == name) {
+    let mut dirs = vec![root.join(encode_name(name))];
+    for file in try_scan(root)? {
+        if file.manga != name && !files.contains(&file.path) { continue; }
+        dirs.extend(file.path.parent().map(Path::to_path_buf));
         remove_download(&file.path).map_err(std::io::Error::other)?;
     }
-    let dir = root.join(encode_name(name));
-    if dir.try_exists()? && dir.symlink_metadata()?.is_dir() {
+    for dir in dirs {
+        if !dir.try_exists()? || !dir.symlink_metadata()?.is_dir() { continue; }
         for entry in fs::read_dir(&dir)? {
             let entry=entry?;
             if entry.file_type()?.is_file() && entry.file_name().to_string_lossy().ends_with(".cbz.part") {
@@ -425,10 +474,19 @@ mod tests {
             "A/B\\C*D?E<F>G|H\"I%J",
             "  sondaki boşluk...  ",
             "日本語 第1話",
+            "Wait...",
+            "Wait",
+            "...",
+            "Con",
+            "_Con",
+            "nul.txt",
+            "COM1",
+            "Compass",
         ] {
             let encoded = encode_name(name);
             assert!(!encoded.contains(['<', '>', ':', '"', '/', '\\', '|', '?', '*']));
-            assert_eq!(decode_name(&encoded), name.trim().trim_end_matches(['.', ' ']));
+            assert!(!encoded.ends_with(['.', ' ']) && !is_reserved(&encoded), "{encoded}");
+            assert_eq!(decode_name(&encoded), name);
         }
     }
 
@@ -472,9 +530,48 @@ mod tests {
         fs::create_dir_all(other.parent().unwrap()).unwrap();
         for path in [&book, &partial, &notes, &other] { fs::write(path, b"test").unwrap(); }
         prepare_staging_dir(&staging, title, "Ch. 2", &[]).unwrap();
-        forget_files(&root, &resume, title).unwrap();
+        forget_files(&root, &resume, title, &[]).unwrap();
         assert!(!book.exists() && !partial.exists() && !staging.exists());
         assert!(notes.is_file() && other.is_file());
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn downloads_saved_under_old_names_are_found_and_forgotten() {
+        let temp = std::env::temp_dir().join(format!("mihon-old-names-{}", std::process::id()));
+        let root = temp.join("chapters");
+        fs::create_dir_all(root.join("To be")).unwrap();
+        fs::create_dir_all(root.join("Other")).unwrap();
+        for name in ["To be/Wait.cbz", "To be/_Con.cbz", "To be/End.cbz", "To be/x.cbz.part", "Other/Wait.cbz"] {
+            fs::write(root.join(name), b"test").unwrap();
+        }
+        let mut files: HashMap<_, _> = scan(&root)
+            .into_iter()
+            .map(|item| ((item.manga, item.chapter), item.path))
+            .collect();
+        let chapters = vec!["Con", "End", "End.", "Wait..."];
+        adopt_old_names(&mut files, &["Other", "To be..."], &[("To be...", chapters)]);
+        let path = |title: &str, chapter: &str| files.get(&(title.to_string(), chapter.to_string()));
+        assert_eq!(path("To be...", "Wait..."), Some(&root.join("To be/Wait.cbz")));
+        assert_eq!(path("To be...", "Con"), Some(&root.join("To be/_Con.cbz")));
+        // Either of the two chapters may have written this file, so only the exact name finds it.
+        assert_eq!(path("To be...", "End"), Some(&root.join("To be/End.cbz")));
+        assert_eq!(path("To be...", "End."), None);
+        assert_eq!(path("Other", "Wait"), Some(&root.join("Other/Wait.cbz")));
+
+        // Two titles that share a folder name are not told apart.
+        let mut shared = HashMap::from([(("To be".to_string(), "End".to_string()), PathBuf::new())]);
+        adopt_old_names(&mut shared, &["To be...", "To be"], &[]);
+        assert!(shared.contains_key(&("To be".to_string(), "End".to_string())));
+
+        let known: Vec<_> = files
+            .iter()
+            .filter(|((title, _), _)| title == "To be...")
+            .map(|(_, path)| path.clone())
+            .collect();
+        forget_files(&root, &temp.join("resume"), "To be...", &known).unwrap();
+        assert!(!root.join("To be").exists());
+        assert!(root.join("Other/Wait.cbz").exists());
         fs::remove_dir_all(temp).unwrap();
     }
 

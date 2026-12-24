@@ -3,8 +3,8 @@
 //! Stored as a small key=value file under `%LOCALAPPDATA%\mikeyomi\settings.tsv` so bindings and
 //! download settings survive restarts without touching the rest of the app data.
 
+use crate::saved_file;
 use eframe::egui::{InputState, Key};
-use std::fs;
 use std::path::PathBuf;
 
 pub const DEFAULT_DOWNLOAD_CONNECTIONS: usize = 8;
@@ -466,20 +466,16 @@ impl AppSettings {
         let Some(path) = settings_path() else {
             return Self::default();
         };
-        match fs::read_to_string(path) {
-            Ok(text) => Self::from_text(&text),
-            Err(_) => Self::default(),
-        }
+        Self::from_text(&saved_file::read_lines(&path, |line| Some(line.to_owned())).join("\n"))
     }
 
     pub fn save(&self) {
         let Some(path) = settings_path() else {
             return;
         };
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+        if let Err(error) = saved_file::replace_unsynced(&path, self.to_text()) {
+            eprintln!("Cannot save {}: {error}", path.display());
         }
-        let _ = fs::write(path, self.to_text());
     }
 
     pub fn from_text(text: &str) -> Self {

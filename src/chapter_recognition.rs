@@ -30,7 +30,7 @@ static PROLOGUE: LazyLock<Regex> =
 // Chapter.numberPattern in Chapter.kt
 // Chapter.numberPattern in Chapter.kt, anchored because Kotlin checks it with Regex.matches (full match).
 static CHAPTER_NUMBER_PATTERN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^-?\d+(?:\.\d+)?[a-z]?$").unwrap());
+    LazyLock::new(|| Regex::new(r"^-?[0-9]+(?:\.[0-9]+)?[a-z]?$").unwrap());
 
 const ROMAN_NUMERALS: [&str; 10] = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"];
 
@@ -115,25 +115,10 @@ pub fn parse_chapter_numbers(
 }
 
 /// Returns `number`, a number of a `ChapterNumbering`, as a double. A letter counts only without
-/// decimals, from .1 for `a` up to .9 for `i`, e.g. `19a` -> 19.1 and `1.5a` -> 1.5.
+/// decimals, from .1 for `a` up to .9 for `i`, e.g. `19a` -> 19.1 and `1.5a` -> 1.5. Anything that is
+/// not a number is -1, the unknown chapter number.
 pub fn to_double(number: &str) -> f64 {
-    let letter = number.chars().last().filter(|c| c.is_alphabetic());
-    let numeric = match letter {
-        Some(letter) => &number[..number.len() - letter.len_utf8()],
-        None => number,
-    };
-    let value: f64 = numeric.parse().expect("chapter number must be numeric");
-    match letter {
-        Some(letter) => {
-            let tenths = letter as i32 - 'a' as i32 + 1;
-            if tenths < 10 && !number.contains('.') {
-                value + tenths as f64 / 10.0
-            } else {
-                value
-            }
-        }
-        None => value,
-    }
+    to_double_checked(number).unwrap_or(-1.0)
 }
 
 /// Reverse of `to_double` save for letters, `None` for an unknown number.
@@ -530,7 +515,7 @@ pub fn missing_chapters_count(numbers: &[f64]) -> i32 {
     let mut previous = 0;
     for current in chapters {
         if current > previous + 1 {
-            missing += current - previous - 1;
+            missing = current.saturating_sub(previous).saturating_add(missing) - 1;
         }
         previous = current;
     }
@@ -1039,6 +1024,28 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn unusual_numbers_do_not_panic() {
+        let endless = "9".repeat(400);
+        let chapters: Vec<ChapterInput> = ["１", "１.５", "٣", "1é", "-", "", &endless]
+            .iter()
+            .map(|number| ChapterInput {
+                name: format!("Vol.{number} Chapter {number}"),
+                number: Some(number.to_string()),
+                volume: Some(number.to_string()),
+            })
+            .collect();
+        let numbering = parse_chapter_numbers("", &chapters);
+        assert_eq!(numbering[0], ChapterNumbering { volume: None, chapter: None });
+        assert_eq!(to_double("１"), -1.0);
+
+        // A number too long for a double is shown as "inf", which has to survive the way back.
+        let named = ChapterInput { name: format!("Chapter {endless}"), ..Default::default() };
+        let numbering = parse_chapter_numbers("", &[named]);
+        assert_eq!(numbering[0].chapter.as_deref().map(to_double), Some(-1.0));
+        assert_eq!(missing_chapters_count(&[-2.0, 1e12]), i32::MAX - 1);
     }
 
     #[test]

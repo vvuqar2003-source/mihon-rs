@@ -7,6 +7,7 @@ use crate::downloads;
 use crate::extensions::{self, AvailableExtension, ExtensionStore, InstalledExtension};
 use crate::settings::{self, AppSettings, BindAction, KeyBindings};
 use crate::local;
+use crate::saved_file;
 use crate::script::{self, ScriptExtension, SearchResult};
 use crate::ui_theme::{self, ButtonKind, Icon, Palette};
 use eframe::egui;
@@ -134,28 +135,25 @@ impl Progress {
     }
 
     fn from_path(path: Option<PathBuf>) -> Self {
-        let mut entries = HashMap::new();
-        if let Some(path) = &path {
-            if let Ok(text) = fs::read_to_string(path) {
-                for line in text.lines() {
-                    let parts: Vec<&str> = line.split('\t').collect();
-                    if parts.len() >= 5 {
-                        if let (Ok(page), Ok(total), Ok(at)) = (
-                            parts[2].parse::<usize>(),
-                            parts[3].parse::<usize>(),
-                            parts[4].parse::<u64>(),
-                        ) {
-                            if progress_entry_is_started(page, total) {
-                                entries.insert(
-                                    (parts[0].to_string(), parts[1].to_string()),
-                                    ProgressEntry { page, total, at },
-                                );
-                            }
-                        }
-                    }
-                }
+        let lines = path.as_deref().map(|path| saved_file::read_lines(path, |line| {
+            let parts: Vec<&str> = line.split('\t').collect();
+            if parts.len() < 5 {
+                return None;
             }
-        }
+            Some((
+                (parts[0].to_string(), parts[1].to_string()),
+                ProgressEntry {
+                    page: parts[2].parse().ok()?,
+                    total: parts[3].parse().ok()?,
+                    at: parts[4].parse().ok()?,
+                },
+            ))
+        }));
+        let entries = lines
+            .into_iter()
+            .flatten()
+            .filter(|(_, entry)| progress_entry_is_started(entry.page, entry.total))
+            .collect();
         Self { entries, path }
     }
 
@@ -196,11 +194,7 @@ impl Progress {
         );
         if let Some(path) = &self.path {
             // Page turns are frequent. Reserve the synced replacement for explicit deletions.
-            let save = || -> std::io::Result<()> {
-                if let Some(parent) = path.parent() { fs::create_dir_all(parent)?; }
-                fs::write(path, self.to_text())
-            };
-            if let Err(error) = save() {
+            if let Err(error) = saved_file::replace_unsynced(path, self.to_text()) {
                 eprintln!("Could not save reading progress: {error}");
             }
         }
@@ -244,19 +238,15 @@ fn clean_tsv_field(value: &str) -> String {
 }
 
 fn load_history_meta() -> HashMap<String, HistoryManga> {
-    let mut out = HashMap::new();
     let Some(path) = history_meta_path() else {
-        return out;
+        return HashMap::new();
     };
-    let Ok(text) = fs::read_to_string(path) else {
-        return out;
-    };
-    for line in text.lines() {
+    saved_file::read_lines(&path, |line| {
         let parts: Vec<&str> = line.split('\t').collect();
         if parts.len() < 7 || parts[0].is_empty() {
-            continue;
+            return None;
         }
-        out.insert(
+        Some((
             parts[0].to_string(),
             HistoryManga {
                 source_id: parts[1].to_string(),
@@ -266,9 +256,10 @@ fn load_history_meta() -> HashMap<String, HistoryManga> {
                 description: parts[5].to_string(),
                 source_label: parts[6].to_string(),
             },
-        );
-    }
-    out
+        ))
+    })
+    .into_iter()
+    .collect()
 }
 
 fn save_history_meta(meta: &HashMap<String, HistoryManga>) {
@@ -321,19 +312,15 @@ fn hidden_local_path() -> Option<PathBuf> {
 }
 
 fn load_online_library() -> HashMap<String, LibraryManga> {
-    let mut out = HashMap::new();
     let Some(path) = online_library_path() else {
-        return out;
+        return HashMap::new();
     };
-    let Ok(text) = fs::read_to_string(path) else {
-        return out;
-    };
-    for line in text.lines() {
+    saved_file::read_lines(&path, |line| {
         let parts: Vec<&str> = line.split('\t').collect();
         if parts.len() < 8 || parts[0].is_empty() {
-            continue;
+            return None;
         }
-        out.insert(
+        Some((
             parts[0].to_string(),
             LibraryManga {
                 source_id: parts[1].to_string(),
@@ -354,9 +341,10 @@ fn load_online_library() -> HashMap<String, LibraryManga> {
                     .map(str::to_string)
                     .collect(),
             },
-        );
-    }
-    out
+        ))
+    })
+    .into_iter()
+    .collect()
 }
 
 fn save_online_library(library: &HashMap<String, LibraryManga>) {
@@ -437,29 +425,18 @@ fn apply_update_listing(entry: &mut LibraryManga, chapters: &[String]) {
 }
 
 fn load_hidden_local() -> HashSet<String> {
-    let mut out = HashSet::new();
     let Some(path) = hidden_local_path() else {
-        return out;
+        return HashSet::new();
     };
-    let Ok(text) = fs::read_to_string(path) else {
-        return out;
-    };
-    for line in text.lines() {
-        let name = line.trim();
-        if !name.is_empty() {
-            out.insert(name.to_string());
-        }
-    }
-    out
+    saved_file::read_lines(&path, |line| Some(line.trim().to_string()))
+        .into_iter()
+        .collect()
 }
 
 fn save_hidden_local(hidden: &HashSet<String>) {
     let Some(path) = hidden_local_path() else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     let mut names: Vec<&String> = hidden.iter().collect();
     names.sort();
     let mut out = String::new();
@@ -467,7 +444,9 @@ fn save_hidden_local(hidden: &HashSet<String>) {
         out.push_str(&clean_tsv_field(name));
         out.push('\n');
     }
-    let _ = fs::write(path, out);
+    if let Err(error) = storage::replace(&path, &out) {
+        eprintln!("Cannot save {}: {error}", path.display());
+    }
 }
 
 fn local_paths_file() -> Option<PathBuf> {
@@ -478,16 +457,8 @@ fn load_local_paths() -> Vec<PathBuf> {
     let Some(path) = local_paths_file() else {
         return Vec::new();
     };
-    let Ok(text) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
     let mut out: Vec<PathBuf> = Vec::new();
-    for line in text.lines() {
-        let raw = line.trim_end_matches('\r').trim();
-        if raw.is_empty() {
-            continue;
-        }
-        let path = PathBuf::from(raw);
+    for path in saved_file::read_lines(&path, |line| Some(PathBuf::from(line.trim()))) {
         if !out.iter().any(|existing| same_user_path(existing, &path)) {
             out.push(path);
         }
@@ -499,15 +470,14 @@ fn save_local_paths(paths: &[PathBuf]) {
     let Some(path) = local_paths_file() else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     let mut out = String::new();
     for path in paths {
         out.push_str(&path.to_string_lossy().replace(['\t', '\n', '\r'], " "));
         out.push('\n');
     }
-    let _ = fs::write(path, out);
+    if let Err(error) = storage::replace(&path, &out) {
+        eprintln!("Cannot save {}: {error}", path.display());
+    }
 }
 
 /// Absolute, canonical path for user-added files/folders (strips the Windows `\\?\` prefix).
@@ -2591,8 +2561,10 @@ impl ReaderApp {
     }
 
     fn poll_extensions(&mut self, ctx: &egui::Context) {
+        let mut listed = false;
         while let Ok(message) = self.ext_rx.try_recv() {
             touch_ui_activity();
+            listed |= matches!(message, ExtMsg::ChaptersDone { .. });
             match message {
                 ExtMsg::StoreFetched { url, result } => {
                     match result {
@@ -3253,6 +3225,9 @@ impl ReaderApp {
                     }
                 }
             }
+        }
+        if listed {
+            self.adopt_old_downloads();
         }
     }
 
@@ -14302,6 +14277,34 @@ mod tests {
         }
         let latest = progress.latest_for_titles(["A", "B", "Unread"].into_iter());
         assert_eq!(latest, HashMap::from([("A", 50), ("B", 30), ("Unread", 0)]));
+    }
+
+    #[test]
+    fn page_turns_keep_a_damaged_history_and_never_replace_an_unreadable_one() {
+        let dir = std::env::temp_dir().join(format!("mihon-progress-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("progress.tsv");
+        let torn = b"A\tone\t3\t12\t5\nB\ttw\xc3\nC\tone\t2\t9\t7\nD\tone\t4".to_vec();
+        fs::write(&file, &torn).unwrap();
+        let mut log = Progress::from_path(Some(file.clone()));
+        log.set("E", "one", 1, 4);
+        let saved = Progress::from_path(Some(file.clone()));
+        assert_eq!(saved.get("A", "one").unwrap().page, 3);
+        assert_eq!(saved.get("C", "one").unwrap().page, 2);
+        assert_eq!(saved.get("E", "one").unwrap().page, 1);
+        assert_eq!(fs::read(dir.join("progress.tsv.damaged")).unwrap(), torn);
+        // Only the history and its kept original remain, no temporary files.
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+
+        // A directory in its place fails to load the way a drive or permission error would.
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        let mut log = Progress::from_path(Some(file.clone()));
+        fs::remove_dir(&file).unwrap();
+        fs::write(&file, "A\tone\t3\t12\t5\n").unwrap();
+        log.set("E", "one", 1, 4);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "A\tone\t3\t12\t5\n");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

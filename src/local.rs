@@ -564,6 +564,29 @@ pub fn list_chapters(manga_dir: &Path) -> io::Result<Vec<ChapterEntry>> {
         return Ok(Vec::new());
     }
 
+    // A directory and one or more archives can have the same chapter name.
+    // Keep the directory name and show archive extensions only where needed.
+    // Reserve every original name first, including names like "One.cbz".
+    let mut used = HashSet::new();
+    let mut duplicates = HashSet::new();
+    for (_, name, _) in &files {
+        if !used.insert(name.clone()) {
+            duplicates.insert(name.clone());
+        }
+    }
+    for (path, name, kind) in &mut files {
+        if *kind == ChapterKind::Directory || !duplicates.contains(name) {
+            continue;
+        }
+        let filename = path.file_name().unwrap().to_string_lossy();
+        *name = filename.to_string();
+        let mut suffix = 2;
+        while !used.insert(name.clone()) {
+            *name = format!("{filename} ({suffix})");
+            suffix += 1;
+        }
+    }
+
     // Recognition reads the list from the most to the least recent; local files have no source
     // order, so feed it names in descending natural order.
     files.sort_by(|a, b| natural_cmp(&b.1, &a.1));
@@ -1363,6 +1386,21 @@ mod tests {
         assert_eq!(export_chapter(&book, &out).unwrap(), 2);
         assert_eq!(fs::read(out.join("0001_2.png")).unwrap(), PNG);
         assert_eq!(fs::read(out.join("0002_10.jpg")).unwrap(), JPEG);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn matching_folder_and_archive_names_have_separate_progress_keys() {
+        let root = temp_dir("same-name");
+        fs::create_dir(root.join("One")).unwrap();
+        for file in ["One.cbz", "One.zip", "One.cbz.zip", "Two.cbz"] {
+            write_stored_zip(&root.join(file), &[("001.png", PNG)]);
+        }
+        let names: HashSet<_> = list_chapters(&root).unwrap().into_iter().map(|c| c.name).collect();
+        assert_eq!(names.len(), 5);
+        for name in ["One", "One.cbz", "One.zip", "Two"] {
+            assert!(names.contains(name));
+        }
         fs::remove_dir_all(root).unwrap();
     }
 

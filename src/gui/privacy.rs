@@ -127,17 +127,16 @@ impl ReaderApp {
             self.cover_failed.remove(&key);
         }
         if let HistoryDelete::Series(name, _, true) = choice {
-            #[cfg(translation)]
-            let translation_paths: Vec<PathBuf> = self
+            let paths: Vec<PathBuf> = self
                 .downloaded
                 .iter()
                 .filter(|((m, _), _)| m == name)
                 .map(|(_, path)| path.clone())
                 .collect();
-            downloads::forget_series(&self.download_root, name)?;
+            downloads::forget_series(&self.download_root, name, &paths)?;
             #[cfg(translation)]
             {
-                for path in &translation_paths {
+                for path in &paths {
                     self.forget_chapter_translations(path);
                 }
                 let _ = crate::translation::remove_series_cache(&self.download_root, name);
