@@ -41,10 +41,14 @@ app, written in Rust with egui/eframe.
   library entries and settings are kept). Mikeyomi JSON includes settings, library entries, reading
   progress/history, local sources, repositories and tracking links; downloads, extensions and
   translation caches are excluded from backups.
-- **AniList & MyAnimeList tracking:** connect with an access token in **Settings → Tracking** (or in the
-  **Track** dialog on a manga detail page), search and link manga, edit status/chapters/score, sync on
-  demand, and automatically sync progress when a chapter is completed. Tokens stay in the local data
-  folder.
+- **AniList & MyAnimeList tracking:** connect in **Settings → Tracking** or in the **Track**
+  dialog on a manga detail page. **Open AniList/MyAnimeList token page** buttons jump straight to
+  the official developer/API pages; paste a token manually or use the built-in browser login
+  (AniList implicit OAuth / MyAnimeList OAuth2 + PKCE with redirect
+  `http://localhost:53682/callback`, using your own free API client ID; the redirect URL has a copy
+  button). MyAnimeList refresh tokens renew expired sessions automatically. Search and link manga,
+  edit status/chapters/score, sync on demand, and automatically sync progress when a chapter is
+  completed. Tokens stay in the local data folder.
 - **Open in WebView for failing APK sources:** the globe button and **Open in WebView** retry action open
   the source in a standalone Chromium/Edge/Chrome window. Closing it after signing in or solving a
   challenge syncs cookies and User-Agent and reloads the source; **Settings → Cookies** clears one

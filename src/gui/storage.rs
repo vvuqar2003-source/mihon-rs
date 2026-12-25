@@ -1021,6 +1021,18 @@ impl ReaderApp {
         self.repo_loading.clear();
         self.tracking = crate::tracking::TrackingStore::load();
         self.tracking_token_input = self.tracking.token(self.tracking_service).to_string();
+        self.tracking_client_id_input = self
+            .tracking
+            .client_ids
+            .get(self.tracking_service.id())
+            .cloned()
+            .unwrap_or_default();
+        self.tracking_client_secret_input = self
+            .tracking
+            .client_secrets
+            .get(self.tracking_service.id())
+            .cloned()
+            .unwrap_or_default();
         self.tracking_dialog_manga = None;
         self.tracking_query.clear();
         self.tracking_results.clear();

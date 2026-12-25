@@ -64,9 +64,14 @@ Edge, Chrome, Chromium or Brave must be installed (launched hidden/off-screen on
   library entries and settings are kept). Mikeyomi JSON includes settings, library entries, reading
   progress/history, local sources, repositories and tracking links; downloads, extensions and
   translation caches are excluded from backups.
-- **AniList & MyAnimeList tracking:** connect with an access token in **Settings → Tracking** (or from the
-  **Track** dialog on a manga detail page), search and link manga, edit status/chapters/score, sync on demand
-  and automatically sync progress when a chapter is completed. Tokens stay in the local data folder.
+- **AniList & MyAnimeList tracking:** connect in **Settings → Tracking** or from the **Track**
+  dialog on a manga detail page. **Open AniList/MyAnimeList token page** buttons jump straight to
+  the official developer/API pages; paste a token manually or use the built-in browser login
+  (AniList implicit OAuth / MyAnimeList OAuth2 + PKCE with redirect
+  `http://localhost:53682/callback`, using your own free API client ID; the redirect URL has a copy
+  button). MyAnimeList refresh tokens renew expired sessions automatically. Search and link manga,
+  edit status/chapters/score, sync on demand and automatically sync progress when a chapter is
+  completed. Tokens stay in the local data folder.
 - **Open in WebView:** APK sources that fail to open can be opened in a standalone Chromium/Edge/Chrome
   window from the source header or the Retry area. After signing in or completing a challenge, closing the
   window syncs cookies and User-Agent and reloads the source; **Settings → Cookies** clears one source or all
@@ -179,9 +184,14 @@ kurulu olmalıdır (gerektiğinde görünmez/ekran dışı açılır).
   mevcut kitaplık ve ayarlar korunur). Mikeyomi JSON yedeği ayarlar, kitaplık, okuma ilerlemesi/geçmişi,
   yerel kaynaklar, depolar ve takip bağlantılarını içerir; indirilen dosyalar, uzantılar ve çeviri
   önbelleği yedeklere dahil edilmez.
-- **AniList ve MyAnimeList takibi:** **Ayarlar → Takip** bölümünde (veya manga detayındaki **Takip**
-  penceresinde) erişim anahtarıyla bağlanın, manga arayıp bağlayın, durum/bölüm/puan düzenleyin, istendiğinde
-  eşitleyin; bir bölüm tamamlandığında ilerleme otomatik eşitlenir. Erişim anahtarları yerel veri klasöründe kalır.
+- **AniList ve MyAnimeList takibi:** **Ayarlar → Takip** bölümünde veya manga detayındaki **Takip**
+  penceresinde bağlanın. **AniList/MyAnimeList token sayfasını aç** düğmeleri resmi geliştirici/API
+  sayfasına götürür; token'ı elle yapıştırın veya uygulama içi tarayıcı girişini kullanın (AniList
+  implicit OAuth / MyAnimeList OAuth2 + PKCE, yönlendirme `http://localhost:53682/callback`,
+  kendi ücretsiz API Client ID'nizle; yönlendirme adresini kopyalama düğmesi vardır). MyAnimeList
+  yenileme anahtarları süresi dolan oturumları otomatik yeniler. Manga arayıp bağlayın,
+  durum/bölüm/puan düzenleyin, istendiğinde eşitleyin; bir bölüm tamamlandığında ilerleme otomatik
+  eşitlenir. Erişim anahtarları yerel veri klasöründe kalır.
 - **WebView ile aç:** açılamayan APK kaynakları, kaynak başlığındaki dünya simgesi veya Tekrar dene alanındaki
   düğmeyle ayrı bir Chromium/Edge/Chrome penceresinde açılabilir. Giriş yapıp doğrulamayı tamamladıktan sonra
   pencereyi kapatın; çerezler ve User-Agent eşitlenip kaynak yenilenir. **Ayarlar → Çerezler** tek kaynağın

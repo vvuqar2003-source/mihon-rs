@@ -645,6 +645,28 @@ fn default_backup_dir() -> PathBuf {
     documents_dir().join("Mikeyomi Yedekleri")
 }
 
+/// Opens an http(s) URL in the user's default browser.
+fn open_external_url(url: &str) -> Result<(), String> {
+    use std::process::Command;
+    #[cfg(target_os = "windows")]
+    let result = Command::new("rundll32.exe")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let result = Command::new("open").arg(url).spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let result = Command::new("xdg-open").arg(url).spawn().or_else(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            Command::new("gio").args(["open", url]).spawn()
+        } else {
+            Err(error)
+        }
+    });
+    result
+        .map(|_| ())
+        .map_err(|error| crate::trf!("Tarayıcı açılamadı: {error}", "Could not open browser: {error}").to_string())
+}
+
 /// Reads a localized XDG user folder (Desktop/Documents/Download) on Linux desktops.
 #[cfg(not(windows))]
 fn xdg_user_dir(key: &str) -> Option<PathBuf> {
@@ -1183,6 +1205,15 @@ struct UpdateCheck {
     result: Result<Vec<String>, String>,
 }
 
+struct TrackOAuthSuccess {
+    token: String,
+    account: String,
+    refresh_token: Option<String>,
+    expires_in: Option<u64>,
+    client_id: String,
+    client_secret: String,
+}
+
 enum ExtMsg {
     WebViewDone {
         source_id: Option<String>,
@@ -1191,6 +1222,10 @@ enum ExtMsg {
     TrackConnected {
         service: crate::tracking::TrackerService,
         result: Result<String, String>,
+    },
+    TrackOAuthDone {
+        service: crate::tracking::TrackerService,
+        result: Result<TrackOAuthSuccess, String>,
     },
     TrackSearchDone {
         generation: u64,
@@ -1462,7 +1497,10 @@ struct ReaderApp {
     tracking: crate::tracking::TrackingStore,
     tracking_service: crate::tracking::TrackerService,
     tracking_token_input: String,
+    tracking_client_id_input: String,
+    tracking_client_secret_input: String,
     tracking_busy: bool,
+    tracking_oauth_pending: bool,
     tracking_search_busy: bool,
     tracking_message: Option<String>,
     tracking_error: Option<String>,
@@ -1692,7 +1730,10 @@ impl ReaderApp {
             tracking: crate::tracking::TrackingStore::load(),
             tracking_service: crate::tracking::TrackerService::AniList,
             tracking_token_input: String::new(),
+            tracking_client_id_input: String::new(),
+            tracking_client_secret_input: String::new(),
             tracking_busy: false,
+            tracking_oauth_pending: false,
             tracking_search_busy: false,
             tracking_message: None,
             tracking_error: None,
@@ -1709,6 +1750,18 @@ impl ReaderApp {
             backup_request: None,
         };
         app.tracking_token_input = app.tracking.token(app.tracking_service).to_string();
+        app.tracking_client_id_input = app
+            .tracking
+            .client_ids
+            .get(app.tracking_service.id())
+            .cloned()
+            .unwrap_or_default();
+        app.tracking_client_secret_input = app
+            .tracking
+            .client_secrets
+            .get(app.tracking_service.id())
+            .cloned()
+            .unwrap_or_default();
         if let Some(latest) = crate::backup::latest_backup(std::path::Path::new(&app.backup_dir)) {
             app.backup_file = latest.to_string_lossy().into_owned();
         }
@@ -2874,6 +2927,7 @@ impl ReaderApp {
                 }
                 ExtMsg::TrackConnected { service, result } => {
                     self.tracking_busy = false;
+                    self.tracking_oauth_pending = false;
                     match result {
                         Ok(account) => {
                             let token = self.tracking_token_input.trim().to_string();
@@ -2881,6 +2935,10 @@ impl ReaderApp {
                             self.tracking
                                 .accounts
                                 .insert(service.id().to_string(), account.clone());
+                            // A manually pasted token has no refresh token; drop any stale OAuth
+                            // refresh token from a previous account so it cannot be mixed up.
+                            self.tracking.refresh_tokens.remove(service.id());
+                            self.tracking.expires_at_ms.remove(service.id());
                             self.tracking.save();
                             self.tracking_error = None;
                             self.tracking_message = Some(crate::trf!(
@@ -2888,6 +2946,60 @@ impl ReaderApp {
                                 "Connected to {} as {}",
                                 service.label(),
                                 account
+                            ));
+                        }
+                        Err(error) => {
+                            self.tracking_error = Some(error);
+                        }
+                    }
+                }
+                ExtMsg::TrackOAuthDone { service, result } => {
+                    self.tracking_busy = false;
+                    self.tracking_oauth_pending = false;
+                    match result {
+                        Ok(success) => {
+                            self.tracking
+                                .tokens
+                                .insert(service.id().to_string(), success.token.clone());
+                            self.tracking.accounts.insert(
+                                service.id().to_string(),
+                                success.account.clone(),
+                            );
+                            if let Some(refresh) = success.refresh_token {
+                                self.tracking
+                                    .refresh_tokens
+                                    .insert(service.id().to_string(), refresh);
+                            } else {
+                                self.tracking.refresh_tokens.remove(service.id());
+                            }
+                            if let Some(expires_in) = success.expires_in {
+                                self.tracking.expires_at_ms.insert(
+                                    service.id().to_string(),
+                                    now_ms().saturating_add(expires_in.saturating_mul(1000)),
+                                );
+                            } else {
+                                self.tracking.expires_at_ms.remove(service.id());
+                            }
+                            if !success.client_id.trim().is_empty() {
+                                self.tracking.client_ids.insert(
+                                    service.id().to_string(),
+                                    success.client_id.trim().to_string(),
+                                );
+                            }
+                            if !success.client_secret.trim().is_empty() {
+                                self.tracking.client_secrets.insert(
+                                    service.id().to_string(),
+                                    success.client_secret.trim().to_string(),
+                                );
+                            }
+                            self.tracking.save();
+                            self.tracking_token_input = success.token;
+                            self.tracking_error = None;
+                            self.tracking_message = Some(crate::trf!(
+                                "{} hesabına tarayıcı ile bağlandı: {}",
+                                "Connected to {} via browser as {}",
+                                service.label(),
+                                success.account
                             ));
                         }
                         Err(error) => {
@@ -9328,6 +9440,18 @@ impl ReaderApp {
                 if clicked && !selected {
                     self.tracking_service = service;
                     self.tracking_token_input = self.tracking.token(service).to_string();
+                    self.tracking_client_id_input = self
+                        .tracking
+                        .client_ids
+                        .get(service.id())
+                        .cloned()
+                        .unwrap_or_default();
+                    self.tracking_client_secret_input = self
+                        .tracking
+                        .client_secrets
+                        .get(service.id())
+                        .cloned()
+                        .unwrap_or_default();
                     self.tracking_error = None;
                     self.tracking_message = None;
                     self.tracking_results.clear();
@@ -9396,6 +9520,8 @@ impl ReaderApp {
                 let service = self.tracking_service;
                 self.tracking.tokens.remove(service.id());
                 self.tracking.accounts.remove(service.id());
+                self.tracking.refresh_tokens.remove(service.id());
+                self.tracking.expires_at_ms.remove(service.id());
                 self.tracking
                     .links
                     .retain(|_, link| link.service != service);
@@ -9414,7 +9540,14 @@ impl ReaderApp {
         if self.tracking_busy {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(crate::i18n::t("Bağlanıyor..."));
+                ui.label(if self.tracking_oauth_pending {
+                    desktop::tr(
+                        "Tarayıcıda giriş tamamlanması bekleniyor...",
+                        "Waiting for browser login...",
+                    )
+                } else {
+                    crate::i18n::t("Bağlanıyor...")
+                });
             });
         }
         ui.add_space(4.0);
@@ -9428,6 +9561,271 @@ impl ReaderApp {
             )
             .wrap(),
         );
+
+        // One-click token pages + browser OAuth helper using the user's own API client.
+        ui.add_space(8.0);
+        ui_theme::divider(ui, pal);
+        ui.add_space(8.0);
+        let service = self.tracking_service;
+        ui.label(
+            egui::RichText::new(desktop::tr(
+                "Token al veya tarayıcı ile bağlan",
+                "Get a token or connect with browser",
+            ))
+            .font(ui_theme::font_medium(13.5))
+            .color(pal.on_surface),
+        );
+        ui.add_space(4.0);
+        let mut open_page = false;
+        let mut copy_redirect = false;
+        ui.horizontal_wrapped(|ui| {
+            let page_label = match service {
+                crate::tracking::TrackerService::AniList => desktop::tr(
+                    "AniList token / API sayfasını aç",
+                    "Open AniList token / API page",
+                ),
+                crate::tracking::TrackerService::MyAnimeList => desktop::tr(
+                    "MyAnimeList token / API sayfasını aç",
+                    "Open MyAnimeList token / API page",
+                ),
+            };
+            if ui
+                .add_enabled_ui(!busy, |ui| {
+                    ui_theme::m3_button(ui, pal, ButtonKind::Tonal, page_label, Some(Icon::Globe), true)
+                })
+                .inner
+                .clicked()
+            {
+                open_page = true;
+            }
+            if ui_theme::m3_button(
+                ui,
+                pal,
+                ButtonKind::Text,
+                desktop::tr("Bağlantı adresini kopyala", "Copy redirect URL"),
+                None,
+                true,
+            )
+            .clicked()
+            {
+                copy_redirect = true;
+            }
+        });
+        if open_page {
+            let url = match service {
+                crate::tracking::TrackerService::AniList => "https://anilist.co/settings/developer",
+                crate::tracking::TrackerService::MyAnimeList => "https://myanimelist.net/apiconfig",
+            };
+            if let Err(error) = open_external_url(url) {
+                self.tracking_error = Some(error);
+            }
+        }
+        if copy_redirect {
+            ctx.copy_text(crate::tracking::OAUTH_REDIRECT_URI.to_string());
+            self.tracking_message = Some(
+                crate::trf!(
+                    "Yönlendirme adresi kopyalandı: {}",
+                    "Redirect URL copied: {}",
+                    crate::tracking::OAUTH_REDIRECT_URI
+                )
+                .to_string(),
+            );
+        }
+        let instructions = match service {
+            crate::tracking::TrackerService::AniList => crate::trf!(
+                "1) AniList geliştirici sayfasında Create New Application oluşturun ve Redirect URL olarak {} yazın. 2) Client ID'yi aşağıya girip 'Tarayıcı ile bağlan' düğmesine basın; açılan AniList sayfasında oturum açıp onaylayın, token otomatik alınır.",
+                "1) On the AniList developer page create a New Application with Redirect URL set to {}. 2) Enter the Client ID below and press 'Connect with browser'; sign in and approve on the AniList page, the token is captured automatically.",
+                crate::tracking::OAUTH_REDIRECT_URI
+            ),
+            crate::tracking::TrackerService::MyAnimeList => crate::trf!(
+                "1) MyAnimeList API sayfasında Create ID oluşturun (App Type: other, Redirect URL: {}). 2) Client ID (ve varsa Client Secret) bilgisini girip 'Tarayıcı ile bağlan' düğmesine basın; tarayıcıda onaylayın, token ve yenileme anahtarı otomatik alınır.",
+                "1) On the MyAnimeList API page create an ID (App Type: other, Redirect URL: {}). 2) Enter the Client ID (and Client Secret if present) and press 'Connect with browser'; approve in the browser, the token and refresh token are captured automatically.",
+                crate::tracking::OAUTH_REDIRECT_URI
+            ),
+        };
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(instructions)
+                    .font(ui_theme::font_regular(11.5))
+                    .color(pal.on_surface_variant),
+            )
+            .wrap(),
+        );
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            let id_w = (ui.available_width() - 190.0).max(140.0);
+            ui.add_enabled_ui(!busy, |ui| {
+                ui.add_sized(
+                    [id_w, 32.0],
+                    egui::TextEdit::singleline(&mut self.tracking_client_id_input)
+                        .font(ui_theme::font_regular(13.0))
+                        .text_color(pal.on_surface)
+                        .hint_text(desktop::tr("Client ID", "Client ID")),
+                );
+            });
+            if ui
+                .add_enabled_ui(!busy && !self.tracking_client_id_input.trim().is_empty(), |ui| {
+                    ui_theme::m3_button(
+                        ui,
+                        pal,
+                        ButtonKind::Filled,
+                        desktop::tr("Tarayıcı ile bağlan", "Connect with browser"),
+                        Some(Icon::Globe),
+                        true,
+                    )
+                })
+                .inner
+                .clicked()
+            {
+                self.start_tracking_oauth(ctx);
+            }
+        });
+        if service == crate::tracking::TrackerService::MyAnimeList {
+            ui.add_enabled_ui(!busy, |ui| {
+                ui.add_sized(
+                    [ui.available_width().max(140.0), 32.0],
+                    egui::TextEdit::singleline(&mut self.tracking_client_secret_input)
+                        .password(true)
+                        .font(ui_theme::font_regular(13.0))
+                        .text_color(pal.on_surface)
+                        .hint_text(desktop::tr(
+                            "Client Secret (isteğe bağlı)",
+                            "Client Secret (optional)",
+                        )),
+                );
+            });
+        }
+    }
+
+    fn start_tracking_oauth(&mut self, ctx: &egui::Context) {
+        if self.tracking_busy || self.tracking_search_busy {
+            return;
+        }
+        let service = self.tracking_service;
+        let client_id = self.tracking_client_id_input.trim().to_string();
+        if client_id.is_empty() {
+            self.tracking_error = Some(
+                desktop::tr(
+                    "Önce API sayfasından aldığınız Client ID'yi girin.",
+                    "Enter the Client ID from the API page first.",
+                )
+                .into(),
+            );
+            self.tracking_message = None;
+            return;
+        }
+        let client_secret = self.tracking_client_secret_input.trim().to_string();
+        let listener = match crate::tracking::bind_oauth_listener() {
+            Ok(listener) => listener,
+            Err(error) => {
+                self.tracking_error = Some(error);
+                self.tracking_message = None;
+                return;
+            }
+        };
+        let flow = match service {
+            crate::tracking::TrackerService::AniList => crate::tracking::OAuthFlow::AniListImplicit,
+            crate::tracking::TrackerService::MyAnimeList => {
+                crate::tracking::OAuthFlow::MyAnimeListCode
+            }
+        };
+        let state = if flow == crate::tracking::OAuthFlow::MyAnimeListCode {
+            crate::tracking::oauth_state()
+        } else {
+            String::new()
+        };
+        let verifier = if flow == crate::tracking::OAuthFlow::MyAnimeListCode {
+            crate::tracking::pkce_verifier()
+        } else {
+            String::new()
+        };
+        let url = match flow {
+            crate::tracking::OAuthFlow::AniListImplicit => crate::tracking::anilist_authorize_url(
+                &client_id,
+                crate::tracking::OAUTH_REDIRECT_URI,
+            ),
+            crate::tracking::OAuthFlow::MyAnimeListCode => crate::tracking::mal_authorize_url(
+                &client_id,
+                crate::tracking::OAUTH_REDIRECT_URI,
+                &state,
+                &verifier,
+            ),
+        };
+        if let Err(error) = open_external_url(&url) {
+            self.tracking_error = Some(error);
+            self.tracking_message = None;
+            return;
+        }
+        self.tracking
+            .client_ids
+            .insert(service.id().to_string(), client_id.clone());
+        if client_secret.is_empty() {
+            self.tracking.client_secrets.remove(service.id());
+        } else {
+            self.tracking
+                .client_secrets
+                .insert(service.id().to_string(), client_secret.clone());
+        }
+        self.tracking.save();
+        self.tracking_busy = true;
+        self.tracking_oauth_pending = true;
+        self.tracking_error = None;
+        self.tracking_message = None;
+        let tx = self.ext_tx.clone();
+        let ctx2 = ctx.clone();
+        thread::spawn(move || {
+            let result = (|| -> Result<TrackOAuthSuccess, String> {
+                let callback = crate::tracking::wait_for_oauth(
+                    listener,
+                    flow,
+                    &state,
+                    std::time::Duration::from_secs(180),
+                )?;
+                if let Some(error) = callback.error {
+                    return Err(error);
+                }
+                let (token, refresh_token, expires_in) = match service {
+                    crate::tracking::TrackerService::AniList => {
+                        let token = callback.access_token.ok_or_else(|| {
+                            desktop::tr(
+                                "AniList erişim anahtarı alınamadı.",
+                                "Could not obtain the AniList access token.",
+                            )
+                            .to_string()
+                        })?;
+                        (token, None, callback.expires_in)
+                    }
+                    crate::tracking::TrackerService::MyAnimeList => {
+                        let code = callback.code.ok_or_else(|| {
+                            desktop::tr(
+                                "MyAnimeList yetkilendirme kodu alınamadı.",
+                                "Could not obtain the MyAnimeList authorization code.",
+                            )
+                            .to_string()
+                        })?;
+                        let tokens = crate::tracking::exchange_mal_code(
+                            &client_id,
+                            &client_secret,
+                            &code,
+                            &verifier,
+                            crate::tracking::OAUTH_REDIRECT_URI,
+                        )?;
+                        (tokens.access_token, tokens.refresh_token, tokens.expires_in)
+                    }
+                };
+                let account = crate::tracking::verify(service, &token)?;
+                Ok(TrackOAuthSuccess {
+                    token,
+                    account,
+                    refresh_token,
+                    expires_in,
+                    client_id,
+                    client_secret,
+                })
+            })();
+            let _ = tx.send(ExtMsg::TrackOAuthDone { service, result });
+            ctx2.request_repaint();
+        });
     }
 
     fn start_tracking_connect(&mut self, ctx: &egui::Context) {
@@ -9442,6 +9840,7 @@ impl ReaderApp {
             return;
         }
         self.tracking_busy = true;
+        self.tracking_oauth_pending = false;
         self.tracking_error = None;
         self.tracking_message = None;
         let tx = self.ext_tx.clone();
@@ -9451,6 +9850,79 @@ impl ReaderApp {
             let _ = tx.send(ExtMsg::TrackConnected { service, result });
             ctx.request_repaint();
         });
+    }
+
+    /// Returns a usable access token, refreshing MyAnimeList OAuth tokens shortly before they
+    /// expire when a refresh token and client credentials were saved.
+    fn tracking_token_for_request(
+        &mut self,
+        service: crate::tracking::TrackerService,
+    ) -> String {
+        if service != crate::tracking::TrackerService::MyAnimeList {
+            return self.tracking.token(service).to_string();
+        }
+        let refresh = self
+            .tracking
+            .refresh_tokens
+            .get(service.id())
+            .cloned()
+            .unwrap_or_default();
+        let client_id = self
+            .tracking
+            .client_ids
+            .get(service.id())
+            .cloned()
+            .unwrap_or_default();
+        let client_secret = self
+            .tracking
+            .client_secrets
+            .get(service.id())
+            .cloned()
+            .unwrap_or_default();
+        let expires_at = self
+            .tracking
+            .expires_at_ms
+            .get(service.id())
+            .copied()
+            .unwrap_or(0);
+        if !refresh.is_empty()
+            && !client_id.is_empty()
+            && expires_at > 0
+            && expires_at <= now_ms().saturating_add(120_000)
+        {
+            match crate::tracking::refresh_mal_token(&client_id, &client_secret, &refresh) {
+                Ok(tokens) => {
+                    self.tracking
+                        .tokens
+                        .insert(service.id().to_string(), tokens.access_token.clone());
+                    if let Some(new_refresh) = tokens.refresh_token {
+                        self.tracking
+                            .refresh_tokens
+                            .insert(service.id().to_string(), new_refresh);
+                    }
+                    if let Some(expires_in) = tokens.expires_in {
+                        self.tracking.expires_at_ms.insert(
+                            service.id().to_string(),
+                            now_ms().saturating_add(expires_in.saturating_mul(1000)),
+                        );
+                    }
+                    self.tracking.save();
+                    self.tracking_token_input = tokens.access_token.clone();
+                    return tokens.access_token;
+                }
+                Err(error) => {
+                    self.tracking_error = Some(
+                        crate::trf!(
+                            "MyAnimeList oturumu yenilenemedi: {error}. Lütfen yeniden bağlanın.",
+                            "Could not refresh MyAnimeList session: {error}. Please connect again."
+                        )
+                        .to_string(),
+                    );
+                    return String::new();
+                }
+            }
+        }
+        self.tracking.token(service).to_string()
     }
 
     fn tracking_read_chapters(&self, manga_idx: usize) -> u32 {
@@ -9482,16 +9954,19 @@ impl ReaderApp {
             return;
         }
         let service = self.tracking_service;
-        let token = self.tracking.token(service).to_string();
+        self.tracking_error = None;
+        let token = self.tracking_token_for_request(service);
         if token.trim().is_empty() {
-            self.tracking_error = Some(
-                crate::trf!(
-                    "Önce {} hesabına bağlanın.",
-                    "Connect to {} first.",
-                    service.label()
-                )
-                .to_string(),
-            );
+            if self.tracking_error.is_none() {
+                self.tracking_error = Some(
+                    crate::trf!(
+                        "Önce {} hesabına bağlanın.",
+                        "Connect to {} first.",
+                        service.label()
+                    )
+                    .to_string(),
+                );
+            }
             self.tracking_results.clear();
             return;
         }
@@ -9517,16 +9992,19 @@ impl ReaderApp {
         let Some(link) = self.tracking.links.get(manga_name).cloned() else {
             return;
         };
-        let token = self.tracking.token(link.service).trim().to_string();
-        if token.is_empty() {
-            self.tracking_error = Some(
-                crate::trf!(
-                    "{} için erişim anahtarı yok. Ayarlar > Takip bölümünden bağlanın.",
-                    "No access token for {}. Connect in Settings > Tracking.",
-                    link.service.label()
-                )
-                .to_string(),
-            );
+        self.tracking_error = None;
+        let token = self.tracking_token_for_request(link.service);
+        if token.trim().is_empty() {
+            if self.tracking_error.is_none() {
+                self.tracking_error = Some(
+                    crate::trf!(
+                        "{} için erişim anahtarı yok. Ayarlar > Takip bölümünden bağlanın.",
+                        "No access token for {}. Connect in Settings > Tracking.",
+                        link.service.label()
+                    )
+                    .to_string(),
+                );
+            }
             return;
         }
         let tx = self.ext_tx.clone();
@@ -9569,6 +10047,18 @@ impl ReaderApp {
         self.tracking_search_gen += 1;
         self.tracking_search_busy = false;
         self.tracking_token_input = self.tracking.token(self.tracking_service).to_string();
+        self.tracking_client_id_input = self
+            .tracking
+            .client_ids
+            .get(self.tracking_service.id())
+            .cloned()
+            .unwrap_or_default();
+        self.tracking_client_secret_input = self
+            .tracking
+            .client_secrets
+            .get(self.tracking_service.id())
+            .cloned()
+            .unwrap_or_default();
     }
 
     fn tracking_settings(

@@ -34,10 +34,21 @@
   descriptions, clear confirmation dialogs for both JSON restore (replaces current data) and
   `.tachibk` import (merges into current library), and recent-backup lists that include phone
   backups.
-- **Verification:** `cargo test --locked` — 105 passed (including `.tachibk` roundtrip and helper
-  tests). A real Tachimanga `.tachibk` sample (13 library manga, 1,793 chapter progress entries,
-  6 sources) was imported end-to-end and exported back through the new `.tachibk` writer and
-  reader.
+- **Token pages and browser OAuth for AniList / MyAnimeList:** **Settings → Tracking** (and the
+  Track dialog) now has:
+  - **Open AniList / MyAnimeList token / API page** button that opens the official page directly:
+    `https://anilist.co/settings/developer` or `https://myanimelist.net/apiconfig`.
+  - **Copy redirect URL** button for `http://localhost:53682/callback`, plus Client ID and optional
+    Client Secret fields for your own free API application.
+  - **Connect with browser** button: opens AniList's implicit OAuth page (the local callback page
+    forwards the URL-fragment token to the app) or MyAnimeList's OAuth2 + PKCE (plain) flow
+    (authorization code exchanged automatically for access and refresh tokens), verifies the
+    account and connects it. MyAnimeList refresh tokens are stored locally and used to renew
+    sessions automatically before they expire. Manual token pasting still works as a fallback.
+- **Verification:** `cargo test --locked` — 108 passed (including `.tachibk` roundtrip, OAuth PKCE
+  URL/token parsing and local OAuth callback listener tests). A real Tachimanga `.tachibk` sample
+  (13 library manga, 1,793 chapter progress entries, 6 sources) was imported end-to-end and
+  exported back through the new `.tachibk` writer and reader.
 
 ### Previous v0.3.2 highlights included in this release
 
@@ -116,9 +127,21 @@
   biçim açıklamaları, JSON geri yükleme (mevcut verileri değiştirir) ve `.tachibk` içe aktarma
   (mevcut kitaplığa ekler) için ayrı onay pencereleri ve telefon yedeklerini de gösteren son
   yedekler listesi.
-- **Doğrulama:** `cargo test --locked` — 105 test geçti (`.tachibk` gidiş-dönüş ve yardımcı testler
-  dahil). Gerçek bir Tachimanga `.tachibk` örneği (13 kitaplık mangası, 1.793 bölüm ilerlemesi,
-  6 kaynak) uçtan uca içe aktarıldı ve yeni `.tachibk` yazıcısı/okuyucusuyla geri dışa aktarıldı.
+- **AniList / MyAnimeList için token sayfaları ve tarayıcı OAuth girişi:** **Ayarlar → Takip**
+  (ve Takip penceresi) artık şunları içerir:
+  - **AniList / MyAnimeList token / API sayfasını aç** düğmesi doğrudan resmi sayfayı açar:
+    `https://anilist.co/settings/developer` veya `https://myanimelist.net/apiconfig`.
+  - **Bağlantı adresini kopyala** düğmesi (`http://localhost:53682/callback`) ve kendi ücretsiz API
+    uygulamanız için Client ID ile isteğe bağlı Client Secret alanları.
+  - **Tarayıcı ile bağlan** düğmesi: AniList implicit OAuth sayfasını açar (yerel geri dönüş
+    sayfası URL fragment'indeki token'ı uygulamaya iletir) veya MyAnimeList OAuth2 + PKCE (plain)
+    akışını çalıştırır (yetkilendirme kodu otomatik olarak erişim ve yenileme anahtarlarıyla
+    değiştirilir), hesabı doğrular ve bağlar. MyAnimeList yenileme anahtarları yerel olarak
+    saklanır ve süresi dolmadan oturumu otomatik yeniler. Elle token yapıştırma yedeği korunur.
+- **Doğrulama:** `cargo test --locked` — 108 test geçti (`.tachibk` gidiş-dönüş, OAuth PKCE
+  adres/token ayrıştırma ve yerel OAuth geri dönüş dinleyicisi testleri dahil). Gerçek bir
+  Tachimanga `.tachibk` örneği (13 kitaplık mangası, 1.793 bölüm ilerlemesi, 6 kaynak) uçtan uca
+  içe aktarıldı ve yeni `.tachibk` yazıcısı/okuyucusuyla geri dışa aktarıldı.
 
 ### Bu sürüme dahil önceki v0.3.2 yenilikleri
 
