@@ -5,11 +5,11 @@
 //! (isteğe bağlı `deepl-browser://127.0.0.1:9000`) bu köprüyü seçer.
 
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet, VecDeque};
+use crate::translate::{check_cancel, CANCEL_POLL};
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -45,8 +45,9 @@ struct Job {
 
 struct Bridge {
     queue: Mutex<VecDeque<Job>>,
-    tx: Mutex<Sender<(String, Result<String, String>)>>,
-    rx: Mutex<Receiver<(String, Result<String, String>)>>,
+    /// Beklenen işler; uzantı yanıtlayınca `Some` olur. Sayfalar paralel
+    /// çevrildiği için her çağrı yalnızca kendi sonuçlarını alır.
+    results: Mutex<HashMap<String, Option<Result<String, String>>>>,
     seen: Mutex<Instant>,
     next_id: AtomicU64,
 }
@@ -81,7 +82,7 @@ fn not_connected(port: u16) -> String {
 
 /// Uzantı yoklamaya başlayana kadar kısa süre bekler (60 sn içinde zaten
 /// başarısız olduysa hemen hata döner, toplu çeviride sayfa başına beklemez).
-fn wait_for_worker(bridge: &Bridge, port: u16) -> Result<(), String> {
+fn wait_for_worker(bridge: &Bridge, port: u16, cancel: &AtomicBool) -> Result<(), String> {
     // Uzantı şu an bağlıysa geçmiş hatayı yok say (sonradan açılmış olabilir).
     if bridge.worker_connected() {
         return Ok(());
@@ -103,7 +104,8 @@ fn wait_for_worker(bridge: &Bridge, port: u16) -> Result<(), String> {
             *LAST_FAIL.lock().unwrap() = Some(Instant::now());
             return Err(not_connected(port));
         }
-        std::thread::sleep(Duration::from_millis(200));
+        check_cancel(cancel)?;
+        std::thread::sleep(CANCEL_POLL);
     }
     *LAST_FAIL.lock().unwrap() = None;
     Ok(())
@@ -119,11 +121,9 @@ fn bridge(port: u16) -> Result<&'static Arc<Bridge>, String> {
 fn init(port: u16) -> Result<Arc<Bridge>, String> {
     let listener = TcpListener::bind(("127.0.0.1", port))
         .map_err(|e| format!("127.0.0.1:{port} dinlenemedi: {e}"))?;
-    let (tx, rx) = channel();
     let bridge = Arc::new(Bridge {
         queue: Mutex::new(VecDeque::new()),
-        tx: Mutex::new(tx),
-        rx: Mutex::new(rx),
+        results: Mutex::new(HashMap::new()),
         seen: Mutex::new(Instant::now() - WORKER_WINDOW),
         next_id: AtomicU64::new(1),
     });
@@ -244,7 +244,10 @@ fn post_result(stream: &mut TcpStream, bridge: &Bridge, body: &[u8]) -> std::io:
             .unwrap_or("")
             .to_string()),
     };
-    let _ = bridge.tx.lock().unwrap().send((id.to_string(), result));
+    // Artık beklenmeyen (süresi geçmiş ya da iptal edilmiş) işlerin sonucu atılır.
+    if let Some(slot) = bridge.results.lock().unwrap().get_mut(id) {
+        *slot = Some(result);
+    }
     respond(stream, 200, "{\"ok\":true}")
 }
 
@@ -404,6 +407,7 @@ fn parse_chunk(translated: &str, count: usize) -> Option<Vec<String>> {
 
 fn enqueue(bridge: &Bridge, text: &str, from: &str, to: &str) -> String {
     let id = bridge.next_id.fetch_add(1, Ordering::Relaxed).to_string();
+    bridge.results.lock().unwrap().insert(id.clone(), None);
     bridge.queue.lock().unwrap().push_back(Job {
         id: id.clone(),
         text: text.to_string(),
@@ -413,41 +417,43 @@ fn enqueue(bridge: &Bridge, text: &str, from: &str, to: &str) -> String {
     id
 }
 
-/// İşleri bekler; süresi geçenleri kuyruktan çıkarır. Dönen haritada olmayan
-/// id'ler zaman aşımına uğramıştır.
+/// İşleri bekler; süresi geçenleri ve iptal edilenleri kuyruktan çıkarır.
+/// Dönen haritada olmayan id'ler zaman aşımına uğramıştır.
 fn wait_results(
     bridge: &Bridge,
     ids: &[String],
-) -> HashMap<String, Result<String, String>> {
-    let mut remaining: HashSet<String> = ids.iter().cloned().collect();
+    cancel: &AtomicBool,
+) -> Result<HashMap<String, Result<String, String>>, String> {
     let mut got: HashMap<String, Result<String, String>> = HashMap::new();
     let mut deadline = Instant::now() + JOB_TIMEOUT;
-    while !remaining.is_empty() {
-        let now = Instant::now();
-        if now >= deadline {
+    let mut cancelled = Ok(());
+    while got.len() < ids.len() && Instant::now() < deadline {
+        cancelled = check_cancel(cancel);
+        if cancelled.is_err() {
             break;
         }
-        match bridge.rx.lock().unwrap().recv_timeout(deadline - now) {
-            Ok((id, result)) => {
-                // eski çağrılardan kalan sonuçları at
-                if remaining.remove(&id) {
-                    got.insert(id, result);
-                    // ilerleme var: süre her sonuçta yeniden başlar
-                    deadline = Instant::now() + JOB_TIMEOUT;
+        let before = got.len();
+        {
+            let mut results = bridge.results.lock().unwrap();
+            for id in ids {
+                if let Some(Some(_)) = results.get(id) {
+                    got.insert(id.clone(), results.remove(id).flatten().unwrap());
                 }
             }
-            Err(_) => break,
+        }
+        if got.len() > before {
+            // ilerleme var: süre her sonuçta yeniden başlar
+            deadline = Instant::now() + JOB_TIMEOUT;
+        } else {
+            std::thread::sleep(CANCEL_POLL);
         }
     }
-    if !remaining.is_empty() {
-        // süresi geçen işleri kuyruktan çıkar, uzantı boşuna çevirmesin
-        bridge
-            .queue
-            .lock()
-            .unwrap()
-            .retain(|job| !remaining.contains(&job.id));
+    if got.len() < ids.len() {
+        // uzantı boşuna çevirmesin
+        bridge.queue.lock().unwrap().retain(|job| !ids.contains(&job.id));
+        bridge.results.lock().unwrap().retain(|id, _| !ids.contains(id));
     }
-    got
+    cancelled.map(|()| got)
 }
 
 /// Metinleri uzantıya çevirtir. Girdi sırasıyla aynı uzunlukta sonuç döner;
@@ -456,9 +462,15 @@ fn wait_results(
 /// Bloklar tek tek değil, `[[n]]` işaretleriyle birleştirilip 4500 karakterlik
 /// DeepL istekleri hâlinde gönderilir. Yanıt ayrıştırılamazsa o bloklar tek tek
 /// yeniden denenir.
-pub fn translate(texts: &[String], from: &str, to: &str, port: u16) -> Result<Vec<String>, String> {
+pub fn translate(
+    texts: &[String],
+    from: &str,
+    to: &str,
+    port: u16,
+    cancel: &AtomicBool,
+) -> Result<Vec<String>, String> {
     let bridge = bridge(port)?;
-    wait_for_worker(bridge, port)?;
+    wait_for_worker(bridge, port, cancel)?;
 
     let chunks = build_chunks(texts);
     if chunks.is_empty() {
@@ -467,7 +479,7 @@ pub fn translate(texts: &[String], from: &str, to: &str, port: u16) -> Result<Ve
 
     // 1) Toplu istekler
     let ids: Vec<String> = chunks.iter().map(|c| enqueue(bridge, &c.text, from, to)).collect();
-    let mut got = wait_results(bridge, &ids);
+    let mut got = wait_results(bridge, &ids, cancel)?;
 
     let mut out = vec![String::new(); texts.len()];
     let mut failed: Vec<usize> = Vec::new();
@@ -499,7 +511,7 @@ pub fn translate(texts: &[String], from: &str, to: &str, port: u16) -> Result<Ve
             .iter()
             .map(|&i| enqueue(bridge, texts[i].trim(), from, to))
             .collect();
-        let mut got = wait_results(bridge, &ids);
+        let mut got = wait_results(bridge, &ids, cancel)?;
         for (k, id) in ids.iter().enumerate() {
             match got.remove(id) {
                 Some(Ok(text)) => out[failed[k]] = text.trim().to_string(),
@@ -525,7 +537,6 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpStream;
-    use std::sync::atomic::AtomicBool;
 
     const CRLF: &str = "\r\n";
 
@@ -584,20 +595,47 @@ mod tests {
             std::thread::spawn(move || fake_worker(port, stop))
         };
 
+        let go = AtomicBool::new(false);
         let texts = vec!["hello".to_string(), "world".to_string()];
-        assert_eq!(translate(&texts, "ja", "tr", port).unwrap(), vec!["hello", "world"]);
+        assert_eq!(translate(&texts, "ja", "tr", port, &go).unwrap(), vec!["hello", "world"]);
 
         let long = vec!["A".repeat(3000), "B".repeat(3000), "C".repeat(3000)];
-        let out = translate(&long, "en", "tr", port).unwrap();
+        let out = translate(&long, "en", "tr", port, &go).unwrap();
         assert_eq!(out, long);
 
         let fallback = vec!["FALLBACK-one".to_string(), "FALLBACK-two".to_string()];
         assert_eq!(
-            translate(&fallback, "en", "tr", port).unwrap(),
+            translate(&fallback, "en", "tr", port, &go).unwrap(),
             vec!["TR:FALLBACK-one", "TR:FALLBACK-two"]
         );
 
+        // İki sayfa aynı anda çevrilirken birbirinin sonucunu almaz.
+        std::thread::scope(|scope| {
+            for page in 0..4 {
+                let go = &go;
+                scope.spawn(move || {
+                    let texts = vec![format!("page {page}")];
+                    assert_eq!(translate(&texts, "en", "tr", port, go).unwrap(), texts);
+                });
+            }
+        });
+
         stop.store(true, Ordering::Relaxed);
         worker.join().unwrap();
+
+        // Uzantı yanıt vermezken iptal beklemeyi bitirir ve kuyruğu boşaltır.
+        std::thread::scope(|scope| {
+            let job = scope.spawn(|| translate(&texts, "en", "tr", port, &go));
+            let bridge = bridge(port).unwrap();
+            while bridge.queue.lock().unwrap().is_empty() {
+                std::thread::yield_now();
+            }
+            let started = Instant::now();
+            go.store(true, Ordering::Relaxed);
+            assert!(job.join().unwrap().is_err());
+            assert!(started.elapsed() < Duration::from_secs(5));
+            assert!(bridge.queue.lock().unwrap().is_empty());
+            assert!(bridge.results.lock().unwrap().is_empty());
+        });
     }
 }

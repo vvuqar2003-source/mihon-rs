@@ -14,16 +14,17 @@ pub struct Recognizer {
 impl Recognizer {
     pub fn new(model: &str, dict: &str, device: crate::accel::Device) -> ort::Result<Self> {
         let session = crate::accel::build_session(model, device)?;
-        let text = std::fs::read_to_string(dict).unwrap_or_default();
+        let text = std::fs::read_to_string(dict)
+            .map_err(|e| ort::Error::new(format!("{dict}: {e}")))?;
         let charset: Vec<String> = text.lines().map(|l| l.to_string()).collect();
         Ok(Self { session, charset })
     }
 
     /// Recognise a batch of line crops, returning one string per crop.
-    pub fn recognize(&mut self, crops: &[RgbImage]) -> Vec<String> {
+    pub fn recognize(&mut self, crops: &[RgbImage]) -> ort::Result<Vec<String>> {
         let mut results = vec![String::new(); crops.len()];
         if crops.is_empty() {
-            return results;
+            return Ok(results);
         }
 
         // Bucket crops by padded recognition width to minimise padding waste.
@@ -47,38 +48,27 @@ impl Recognizer {
         }
 
         for (_tw, arr, idxs) in all_inputs {
-            let tensor = match Tensor::from_array(arr) {
-                Ok(t) => t,
-                Err(_) => continue,
-            };
-            let outputs = match self.session.run(ort::inputs!["x" => tensor]) {
-                Ok(o) => o,
-                Err(_) => continue,
-            };
-            let logits_ref = match outputs[0].downcast_ref::<TensorValueType<f32>>() {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
-            let logits = match logits_ref.try_extract_array::<f32>() {
-                Ok(a) => a,
-                Err(_) => continue,
-            };
+            let tensor = Tensor::from_array(arr)?;
+            let outputs = self.session.run(ort::inputs!["x" => tensor])?;
+            let logits_ref = outputs[0].downcast_ref::<TensorValueType<f32>>()?;
+            let logits = logits_ref.try_extract_array::<f32>()?;
             // Expected (N, T, C); some models return (N, C, T). The class count is
             // known from the dictionary, so pick the axis by that instead of guessing
             // from dimensions (long text lines make T > C, which broke the old guess).
             let shape = logits.shape();
-            if shape.len() != 3 {
-                continue;
-            }
             let dict_len = self.charset.len();
+            let unexpected =
+                || ort::Error::new(format!("unexpected logits shape {shape:?} (dict {dict_len})"));
+            if shape.len() != 3 {
+                return Err(unexpected());
+            }
             let is_class_axis = |n: usize| n == dict_len + 1 || n == dict_len + 2;
             let (t_len, c_len, transposed) = if is_class_axis(shape[2]) {
                 (shape[1], shape[2], false)
             } else if is_class_axis(shape[1]) {
                 (shape[2], shape[1], true)
             } else {
-                eprintln!("[ocr] unexpected logits shape {shape:?} (dict {dict_len})");
-                continue;
+                return Err(unexpected());
             };
             for (bi, &ci) in idxs.iter().enumerate() {
                 let mut row = vec![0f32; t_len * c_len];
@@ -94,9 +84,8 @@ impl Recognizer {
                 results[ci] = ctc_decode(&self.charset, &row, t_len, c_len);
             }
         }
-        results
+        Ok(results)
     }
-
 }
 
 fn ctc_decode(charset: &[String], logits: &[f32], t_len: usize, c_len: usize) -> String {
@@ -167,4 +156,23 @@ fn preprocess(img: &RgbImage, target_w: usize) -> Vec<f32> {
 pub fn is_no_space_lang(code: &str) -> bool {
     let c = code.to_ascii_lowercase();
     c.starts_with("ja") || c.starts_with("zh") || c.starts_with("ch")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_recognition_is_an_error_not_empty_text() {
+        let model = crate::accel::unusable_model("ocr");
+        let dict = format!("{model}.txt");
+        std::fs::write(&dict, "a\nb\n").unwrap();
+        let mut ocr = Recognizer::new(&model, &dict, crate::Device::Cpu).unwrap();
+        assert!(ocr.recognize(&[]).unwrap().is_empty());
+        assert!(ocr.recognize(&[RgbImage::new(60, 20)]).is_err());
+        assert!(Recognizer::new(&model, "missing.txt", crate::Device::Cpu).is_err());
+        for file in [&model, &dict] {
+            let _ = std::fs::remove_file(file);
+        }
+    }
 }

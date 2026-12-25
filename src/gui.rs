@@ -2730,6 +2730,19 @@ impl ReaderApp {
         if page >= total {
             return;
         }
+        // Pages that were only flipped past must not hold up the one being read.
+        let nearby: Vec<_> = (page.saturating_sub(1)..=page + PAGED_TRANSLATION_PREFETCH)
+            .filter_map(|page| self.translation_key_for_chapter_page(chapter_idx, page))
+            .collect();
+        let passed: Vec<u64> = self
+            .translation_pending
+            .iter()
+            .filter(|(id, key)| !self.batch_pending.contains(id) && !nearby.contains(key))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in passed {
+            self.cancel_translation_job(id);
+        }
         let Some(current_key) = self.translation_key_for_chapter_page(chapter_idx, page) else {
             return;
         };

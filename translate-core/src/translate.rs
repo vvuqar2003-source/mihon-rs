@@ -2,7 +2,118 @@
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::time::Duration;
+
+const GOOGLE_BATCH_URL: &str = "https://clients5.google.com/translate_a/t";
+const GOOGLE_SINGLE_URL: &str = "https://translate.googleapis.com/translate_a/single";
+/// How often waiting code looks at the cancel flag.
+pub(crate) const CANCEL_POLL: Duration = Duration::from_millis(50);
+
+/// Why a translation request failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Failure {
+    /// The service is unreachable or refuses further requests (HTTP 429), or
+    /// the job was cancelled: more requests for this page cannot help.
+    Stop(String),
+    /// This request failed; a smaller one may still work.
+    Request(String),
+}
+
+impl Failure {
+    fn message(self) -> String {
+        match self {
+            Failure::Stop(message) | Failure::Request(message) => message,
+        }
+    }
+}
+
+impl From<ureq::Error> for Failure {
+    fn from(error: ureq::Error) -> Self {
+        // The error's own text contains the whole URL, page text included.
+        match error {
+            ureq::Error::Status(429, _) => Failure::Stop("HTTP 429 (too many requests)".into()),
+            ureq::Error::Status(code, _) => Failure::Request(format!("HTTP {code}")),
+            ureq::Error::Transport(transport) => Failure::Stop(match transport.message() {
+                Some(message) => format!("{}: {message}", transport.kind()),
+                None => transport.kind().to_string(),
+            }),
+        }
+    }
+}
+
+pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".into());
+    }
+    Ok(())
+}
+
+fn pause(ms: u64, cancel: &AtomicBool) -> Result<(), Failure> {
+    let until = std::time::Instant::now() + Duration::from_millis(ms);
+    loop {
+        check_cancel(cancel).map_err(Failure::Stop)?;
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Ok(());
+        }
+        std::thread::sleep(left.min(CANCEL_POLL));
+    }
+}
+
+/// Runs one blocking request on its own thread so that cancelling returns at
+/// once; an abandoned request ends by itself at its timeout.
+fn send(
+    cancel: &AtomicBool,
+    request: impl FnOnce() -> Result<ureq::Response, ureq::Error> + Send + 'static,
+) -> Result<String, Failure> {
+    check_cancel(cancel).map_err(Failure::Stop)?;
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let body = request().map_err(Failure::from).and_then(|response| {
+            response
+                .into_string()
+                .map_err(|e| Failure::Stop(e.to_string()))
+        });
+        let _ = tx.send(body);
+    });
+    loop {
+        match rx.recv_timeout(CANCEL_POLL) {
+            Ok(body) => return body,
+            Err(RecvTimeoutError::Timeout) => check_cancel(cancel).map_err(Failure::Stop)?,
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(Failure::Stop("request thread stopped".into()))
+            }
+        }
+    }
+}
+
+/// GETs `url` and hands the JSON reply to `parse`, trying up to three times.
+fn get_with_retries<T>(
+    url: &str,
+    timeout: Duration,
+    backoff_ms: u64,
+    cancel: &AtomicBool,
+    parse: impl Fn(&Value) -> Option<T>,
+) -> Result<T, Failure> {
+    let mut last = Failure::Request("no attempt made".into());
+    for attempt in 0..3 {
+        if attempt > 0 {
+            pause(backoff_ms * attempt, cancel)?;
+        }
+        let request = ureq::get(url).set("User-Agent", "Mozilla/5.0").timeout(timeout);
+        last = match send(cancel, move || request.call()) {
+            Ok(body) => match serde_json::from_str(&body).ok().as_ref().and_then(&parse) {
+                Some(value) => return Ok(value),
+                None => Failure::Request("unexpected response".into()),
+            },
+            Err(failure) => failure,
+        };
+    }
+    check_cancel(cancel).map_err(Failure::Stop)?;
+    Err(last)
+}
 
 /// Map a human language name (as used by Comic Translate's UI) to a code.
 pub fn lang_code(name: &str) -> String {
@@ -67,6 +178,8 @@ pub fn lang_code(name: &str) -> String {
 pub struct GoogleTranslator {
     pub sl: String,
     pub tl: String,
+    batch_url: String,
+    single_url: String,
 }
 
 impl GoogleTranslator {
@@ -74,12 +187,20 @@ impl GoogleTranslator {
         Self {
             sl: lang_code(sl),
             tl: lang_code(tl),
+            batch_url: GOOGLE_BATCH_URL.into(),
+            single_url: GOOGLE_SINGLE_URL.into(),
         }
     }
 
     /// Batch-translate several strings, chunking the request to stay within
-    /// URL limits. Falls back to per-item requests on failure.
-    pub fn translate_batch(&self, texts: &[String]) -> Vec<String> {
+    /// URL limits. Falls back to per-item requests when a batch is rejected;
+    /// items that still fail stay empty. An unreachable or rate-limiting
+    /// service and a cancelled job end the whole batch with an error.
+    pub fn translate_batch(
+        &self,
+        texts: &[String],
+        cancel: &AtomicBool,
+    ) -> Result<Vec<String>, String> {
         let mut out = vec![String::new(); texts.len()];
         let mut start = 0;
         while start < texts.len() {
@@ -90,29 +211,35 @@ impl GoogleTranslator {
                 end += 1;
             }
             let chunk = &texts[start..end];
-            match self.batch_once(chunk) {
+            match self.batch_once(chunk, cancel) {
                 Ok(v) if v.len() == chunk.len() => {
                     for (i, s) in v.into_iter().enumerate() {
                         out[start + i] = s;
                     }
                 }
+                Err(Failure::Stop(message)) => return Err(message),
                 _ => {
                     for (i, t) in chunk.iter().enumerate() {
-                        if let Ok(s) = self.translate(t) {
-                            out[start + i] = s;
+                        match self.translate(t, cancel) {
+                            Ok(s) => out[start + i] = s,
+                            Err(Failure::Stop(message)) => return Err(message),
+                            Err(Failure::Request(message)) => {
+                                eprintln!("[translate] google error: {message}")
+                            }
                         }
                     }
                 }
             }
             start = end;
-            std::thread::sleep(Duration::from_millis(150));
+            pause(150, cancel).map_err(Failure::message)?;
         }
-        out
+        Ok(out)
     }
 
-    fn batch_once(&self, texts: &[String]) -> Result<Vec<String>, String> {
+    fn batch_once(&self, texts: &[String], cancel: &AtomicBool) -> Result<Vec<String>, Failure> {
         let mut url = format!(
-            "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl={}&tl={}",
+            "{}?client=dict-chrome-ex&sl={}&tl={}",
+            self.batch_url,
             urlencode(&self.sl),
             urlencode(&self.tl)
         );
@@ -120,85 +247,45 @@ impl GoogleTranslator {
             url.push_str("&q=");
             url.push_str(&urlencode(t));
         }
-        let mut last = String::new();
-        for attempt in 0..3 {
-            match ureq::get(&url)
-                .set("User-Agent", "Mozilla/5.0")
-                .timeout(Duration::from_secs(30))
-                .call()
-            {
-                Ok(resp) => match resp.into_string() {
-                    Ok(body) => {
-                        if let Ok(v) = serde_json::from_str::<Value>(&body) {
-                            let arr = v.as_array().cloned().unwrap_or_default();
-                            let mut res = Vec::new();
-                            for item in arr {
-                                if let Some(s) = item.as_str() {
-                                    res.push(s.to_string());
-                                } else if let Some(inner) = item.as_array() {
-                                    let mut joined = String::new();
-                                    for seg in inner {
-                                        if let Some(s) = seg.get(0).and_then(|x| x.as_str()) {
-                                            joined.push_str(s);
-                                        }
-                                    }
-                                    res.push(joined);
-                                }
-                            }
-                            if !res.is_empty() {
-                                return Ok(res);
-                            }
+        get_with_retries(&url, Duration::from_secs(30), 700, cancel, |v| {
+            let mut res = Vec::new();
+            for item in v.as_array()? {
+                if let Some(s) = item.as_str() {
+                    res.push(s.to_string());
+                } else if let Some(inner) = item.as_array() {
+                    let mut joined = String::new();
+                    for seg in inner {
+                        if let Some(s) = seg.get(0).and_then(|x| x.as_str()) {
+                            joined.push_str(s);
                         }
-                        last = "unexpected response".into();
                     }
-                    Err(e) => last = e.to_string(),
-                },
-                Err(e) => last = e.to_string(),
+                    res.push(joined);
+                }
             }
-            std::thread::sleep(Duration::from_millis(700 * (attempt as u64 + 1)));
-        }
-        Err(last)
+            (!res.is_empty()).then_some(res)
+        })
     }
 
-    pub fn translate(&self, text: &str) -> Result<String, String> {
+    fn translate(&self, text: &str, cancel: &AtomicBool) -> Result<String, Failure> {
         if text.trim().is_empty() {
             return Ok(String::new());
         }
         let url = format!(
-            "https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl={}&tl={}&q={}",
+            "{}?client=gtx&dt=t&sl={}&tl={}&q={}",
+            self.single_url,
             urlencode(&self.sl),
             urlencode(&self.tl),
             urlencode(text)
         );
-        let mut last = String::new();
-        for attempt in 0..3 {
-            match ureq::get(&url)
-                .set("User-Agent", "Mozilla/5.0")
-                .timeout(Duration::from_secs(20))
-                .call()
-            {
-                Ok(resp) => match resp.into_string() {
-                    Ok(body) => {
-                        if let Ok(v) = serde_json::from_str::<Value>(&body) {
-                            if let Some(arr) = v.get(0).and_then(|a| a.as_array()) {
-                                let mut out = String::new();
-                                for seg in arr {
-                                    if let Some(s) = seg.get(0).and_then(|s| s.as_str()) {
-                                        out.push_str(s);
-                                    }
-                                }
-                                return Ok(out);
-                            }
-                        }
-                        last = "unexpected response".into();
-                    }
-                    Err(e) => last = e.to_string(),
-                },
-                Err(e) => last = e.to_string(),
+        get_with_retries(&url, Duration::from_secs(20), 400, cancel, |v| {
+            let mut out = String::new();
+            for seg in v.get(0)?.as_array()? {
+                if let Some(s) = seg.get(0).and_then(|s| s.as_str()) {
+                    out.push_str(s);
+                }
             }
-            std::thread::sleep(Duration::from_millis(400 * (attempt as u64 + 1)));
-        }
-        Err(last)
+            Some(out)
+        })
     }
 }
 
@@ -210,6 +297,7 @@ pub fn translate_openai(
     items: &[(String, String)],
     sl: &str,
     tl: &str,
+    cancel: &AtomicBool,
 ) -> Result<HashMap<String, String>, String> {
     let map: serde_json::Map<String, Value> = items
         .iter()
@@ -236,11 +324,8 @@ pub fn translate_openai(
     if !api_key.is_empty() {
         req = req.set("Authorization", &format!("Bearer {api_key}"));
     }
-    let resp = req
-        .timeout(Duration::from_secs(180))
-        .send_string(&body.to_string())
-        .map_err(|e| e.to_string())?;
-    let text = resp.into_string().map_err(|e| e.to_string())?;
+    let req = req.timeout(Duration::from_secs(180));
+    let text = send(cancel, move || req.send_string(&body.to_string())).map_err(Failure::message)?;
     let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     let content = v["choices"][0]["message"]["content"]
         .as_str()
@@ -267,4 +352,106 @@ pub fn urlencode(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    /// Serves `reply(path)` to every request and counts them. `None` never answers.
+    fn stub(reply: fn(&str) -> Option<(u16, &'static str)>) -> (String, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        std::thread::spawn(move || {
+            let mut unanswered = Vec::new();
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                request.read_line(&mut first).unwrap();
+                let mut header = String::new();
+                while request.read_line(&mut header).unwrap() > 2 {
+                    header.clear();
+                }
+                counter.fetch_add(1, Ordering::SeqCst);
+                match reply(&first) {
+                    Some((status, body)) => {
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                    }
+                    None => unanswered.push(stream),
+                }
+            }
+        });
+        (url, hits)
+    }
+
+    fn google(url: &str) -> GoogleTranslator {
+        GoogleTranslator {
+            batch_url: format!("{url}/batch"),
+            single_url: format!("{url}/single"),
+            ..GoogleTranslator::new("ja", "en")
+        }
+    }
+
+    fn texts() -> Vec<String> {
+        vec!["一".into(), "二".into()]
+    }
+
+    #[test]
+    fn rate_limits_and_dead_connections_skip_the_per_block_fallback() {
+        let (url, hits) = stub(|_| Some((429, "")));
+        let error = google(&url).translate_batch(&texts(), &AtomicBool::new(false)).unwrap_err();
+        assert!(error.contains("429"), "{error}");
+        assert_eq!(hits.load(Ordering::SeqCst), 3, "only the batch request is retried");
+
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let mut translator = google(&format!("http://{closed}"));
+        let (url, hits) = stub(|_| Some((200, "[[[\"x\"]]]")));
+        translator.single_url = url;
+        assert!(translator.translate_batch(&texts(), &AtomicBool::new(false)).is_err());
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_rejected_batch_still_falls_back_to_single_blocks() {
+        let (url, _) = stub(|request| {
+            Some(if request.contains("/batch") { (400, "") } else { (200, "[[[\"one\"]]]") })
+        });
+        let out = google(&url).translate_batch(&texts(), &AtomicBool::new(false)).unwrap();
+        assert_eq!(out, ["one", "one"]);
+    }
+
+    #[test]
+    fn cancelling_ends_an_unanswered_request_at_once() {
+        let (url, hits) = stub(|_| None);
+        let cancel = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let google_job = scope.spawn(|| google(&url).translate_batch(&texts(), &cancel));
+            let openai_job = scope.spawn(|| {
+                let items = [("0".to_string(), "一".to_string())];
+                translate_openai(&url, "", "m", &items, "Japanese", "English", &cancel)
+            });
+            while hits.load(Ordering::SeqCst) < 2 {
+                std::thread::yield_now();
+            }
+            let started = Instant::now();
+            cancel.store(true, Ordering::SeqCst);
+            assert!(google_job.join().unwrap().is_err());
+            assert!(openai_job.join().unwrap().is_err());
+            assert!(started.elapsed() < Duration::from_secs(5));
+        });
+        assert!(google(&url).translate_batch(&texts(), &cancel).is_err());
+        assert_eq!(hits.load(Ordering::SeqCst), 2, "a cancelled job sends nothing");
+    }
 }

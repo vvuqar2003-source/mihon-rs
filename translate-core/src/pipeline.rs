@@ -8,11 +8,12 @@ use crate::inpaint::Inpainter;
 use crate::lines::split_lines;
 use crate::ocr::{is_no_space_lang, Recognizer};
 use crate::render::{render_blocks, RenderOptions};
-use crate::translate::{lang_code, translate_openai, GoogleTranslator};
+use crate::translate::{check_cancel, lang_code, translate_openai, GoogleTranslator};
 use crate::types::*;
 use ab_glyph::FontVec;
 use image::RgbImage;
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 
 #[derive(Clone)]
 pub struct Config {
@@ -154,11 +155,11 @@ impl Pipeline {
 
     /// Full page: analyse, then draw the translation on top of the inpainted
     /// background. Used by the CLI.
-    pub fn process(&mut self, img: RgbImage) -> RgbImage {
-        let out = self.analyze(img);
+    pub fn process(&mut self, img: RgbImage) -> Result<RgbImage, String> {
+        let out = self.analyze(img, &AtomicBool::new(false))?;
         let result = self.render(&out.background, &out.blocks);
         self.notify(1.0, "Tamamlandı.");
-        result
+        Ok(result)
     }
 
     /// Draw `blocks` onto a copy of `background`.
@@ -170,16 +171,20 @@ impl Pipeline {
 
     /// Detect text regions and run OCR on one page. Translation is left to the
     /// caller so a whole chapter can be sent to DeepL in one batch.
-    pub fn ocr_page(&mut self, img: &RgbImage) -> Vec<TextBlock> {
+    pub fn ocr_page(&mut self, img: &RgbImage, cancel: &AtomicBool) -> Result<Vec<TextBlock>, String> {
         self.notify(0.05, "Metin bölgeleri aranıyor…");
-        let (bubbles, texts) = self.detector.detect(img, self.cfg.webtoon);
+        let (bubbles, texts) = self
+            .detector
+            .detect(img, self.cfg.webtoon)
+            .map_err(|e| format!("detector: {e}"))?;
         let mut blocks = build_blocks(img, &texts, &bubbles);
         if self.cfg.verbose {
             eprintln!("[detect] {} block(s)", blocks.len());
         }
         if blocks.is_empty() {
-            return blocks;
+            return Ok(blocks);
         }
+        check_cancel(cancel)?;
         self.notify(0.15, &format!("{} bölge bulundu, metin okunuyor…", blocks.len()));
 
         let src_code = lang_code(&self.cfg.source_lang);
@@ -194,7 +199,11 @@ impl Pipeline {
             all_crops.extend(blk.lines.iter().map(|r| crop_line(img, *r, blk.direction)));
             ranges.push((start, all_crops.len()));
         }
-        let all_texts = self.recognizer.recognize(&all_crops);
+        check_cancel(cancel)?;
+        let all_texts = self
+            .recognizer
+            .recognize(&all_crops)
+            .map_err(|e| format!("ocr: {e}"))?;
         for (blk, (start, end)) in blocks.iter_mut().zip(ranges) {
             blk.texts = all_texts[start..end]
                 .iter()
@@ -211,13 +220,18 @@ impl Pipeline {
             }
         }
         sort_blocks(&mut blocks);
-        blocks
+        Ok(blocks)
     }
 
     /// Erase the original text from `img`. The blocks keep their translations.
-    fn inpaint_page(&mut self, img: &mut RgbImage, blocks: &[TextBlock], only_translated: bool) {
+    fn inpaint_page(
+        &mut self,
+        img: &mut RgbImage,
+        blocks: &[TextBlock],
+        only_translated: bool,
+    ) -> Result<(), String> {
         self.notify(0.6, "Orijinal yazı temizleniyor…");
-        let Some(inpainter) = self.inpainter.as_mut() else { return };
+        let Some(inpainter) = self.inpainter.as_mut() else { return Ok(()) };
         let (w, h) = img.dimensions();
         let mut mask = vec![0u8; (w * h) as usize];
         // Union of the mask rectangles belonging to each block, so the
@@ -295,7 +309,9 @@ impl Pipeline {
             if self.cfg.verbose {
                 eprintln!("[inpaint] running AOT");
             }
-            let clean = inpainter.inpaint(img, &mask);
+            let clean = inpainter
+                .inpaint(img, &mask)
+                .map_err(|e| format!("inpaint: {e}"))?;
             if std::env::var("CT_DEBUG_IMAGES").is_ok() {
                 let _ = clean.save("debug_aot_rust.png");
                 let mut mv = image::GrayImage::new(w, h);
@@ -314,34 +330,36 @@ impl Pipeline {
                 }
             }
         }
+        Ok(())
     }
 
     /// Çeviri beklerken arka planı hazırla: orijinal yazıyı tüm bloklardan siler.
     /// `analyze` ile aynı maskeyi kullanır; yeni metin sonradan yazılır.
-    pub fn erase_text(&mut self, img: &mut RgbImage, blocks: &[TextBlock]) {
-        self.inpaint_page(img, blocks, false);
+    pub fn erase_text(&mut self, img: &mut RgbImage, blocks: &[TextBlock]) -> Result<(), String> {
+        self.inpaint_page(img, blocks, false)
     }
 
     /// Inpaint one page whose blocks already carry translations.
-    pub fn finish_page(&mut self, mut img: RgbImage, blocks: Vec<TextBlock>) -> PageOutput {
-        self.inpaint_page(&mut img, &blocks, true);
+    pub fn finish_page(&mut self, mut img: RgbImage, blocks: Vec<TextBlock>) -> Result<PageOutput, String> {
+        self.inpaint_page(&mut img, &blocks, true)?;
         self.notify(0.85, "Yeni metin hazırlanıyor…");
-        PageOutput {
+        Ok(PageOutput {
             background: img,
             blocks,
-        }
+        })
     }
 
     /// Detect -> OCR -> translate -> inpaint. Returns the clean background plus
-    /// the (editable) blocks; no translated text is drawn yet.
-    pub fn analyze(&mut self, mut img: RgbImage) -> PageOutput {
-        let mut blocks = self.ocr_page(&img);
+    /// the (editable) blocks; no translated text is drawn yet. Setting `cancel`
+    /// makes it return an error at the next step.
+    pub fn analyze(&mut self, mut img: RgbImage, cancel: &AtomicBool) -> Result<PageOutput, String> {
+        let mut blocks = self.ocr_page(&img, cancel)?;
         if blocks.is_empty() {
             self.notify(0.9, "Metin bulunamadı.");
-            return PageOutput {
+            return Ok(PageOutput {
                 background: img,
                 blocks,
-            };
+            });
         }
 
         // ---- Translate ----
@@ -351,36 +369,58 @@ impl Pipeline {
         self.notify(0.45, "Çeviri yapılıyor…");
         let texts: Vec<String> = blocks.iter().map(|b| b.text.clone()).collect();
         let tx_cfg = self.cfg.clone();
-        let (tx, rx) = std::sync::mpsc::channel::<Vec<String>>();
 
-        std::thread::scope(|scope| {
-            scope.spawn(move || {
-                let _ = tx.send(translate_texts(&tx_cfg, &texts));
-            });
+        check_cancel(cancel)?;
+        let translations = std::thread::scope(|scope| {
+            let translation = scope.spawn(|| translate_texts(&tx_cfg, &texts, cancel));
 
             // ---- Inpaint ----
-            self.inpaint_page(&mut img, &blocks, false);
-        });
-
-        let translations = rx.recv().unwrap_or_default();
-        for (blk, t) in blocks.iter_mut().zip(translations) {
-            if !blk.text.trim().is_empty() && !t.is_empty() {
-                blk.translation = t;
-            }
-        }
+            self.inpaint_page(&mut img, &blocks, false)?;
+            translation
+                .join()
+                .unwrap_or_else(|_| Err("translation thread stopped".into()))
+        })?;
+        apply_translations(&mut blocks, translations);
 
         self.notify(0.85, "Yeni metin hazırlanıyor…");
-        PageOutput {
+        Ok(PageOutput {
             background: img,
             blocks,
+        })
+    }
+}
+
+/// Hand each block its translation. Text without letters or digits ("…!?")
+/// needs none, so it is drawn back as it was if the service returned nothing.
+fn apply_translations(blocks: &mut [TextBlock], translations: Vec<String>) {
+    for (blk, t) in blocks.iter_mut().zip(translations) {
+        if blk.text.trim().is_empty() {
+            continue;
+        }
+        if !t.trim().is_empty() {
+            blk.translation = t;
+        } else if !blk.text.chars().any(char::is_alphanumeric) {
+            blk.translation = blk.text.clone();
         }
     }
 }
 
+/// Number of blocks whose text was erased but has no translation to draw.
+pub fn untranslated(blocks: &[TextBlock]) -> usize {
+    blocks
+        .iter()
+        .filter(|blk| !blk.text.trim().is_empty() && blk.translation.trim().is_empty())
+        .count()
+}
+
 /// Translate a list of source strings, returning one translation per input
-/// (empty strings stay empty). Safe to run on a background thread while the
-/// inpainter uses the GPU.
-pub(crate) fn translate_texts(cfg: &Config, texts: &[String]) -> Vec<String> {
+/// (empty strings stay empty, as do texts the service gave no answer for).
+/// Safe to run on a background thread while the inpainter uses the GPU.
+pub(crate) fn translate_texts(
+    cfg: &Config,
+    texts: &[String],
+    cancel: &AtomicBool,
+) -> Result<Vec<String>, String> {
     let mut out = vec![String::new(); texts.len()];
     let idx: Vec<usize> = texts
         .iter()
@@ -389,66 +429,44 @@ pub(crate) fn translate_texts(cfg: &Config, texts: &[String]) -> Vec<String> {
         .map(|(i, _)| i)
         .collect();
     if idx.is_empty() {
-        return out;
+        return Ok(out);
     }
     let srcs: Vec<String> = idx.iter().map(|&i| texts[i].clone()).collect();
 
-    // --endpoint deepl-browser:// : metinleri Brave/DeepL uzantısına çevirtir.
-    if let Some(endpoint) = cfg.endpoint.as_deref() {
-        if crate::bridge::is_bridge_endpoint(endpoint) {
+    let results = match cfg.endpoint.as_deref() {
+        // --endpoint deepl-browser:// : metinleri Brave/DeepL uzantısına çevirtir.
+        Some(endpoint) if crate::bridge::is_bridge_endpoint(endpoint) => {
             let port = crate::bridge::parse_port(endpoint);
             let sl = lang_code(&cfg.source_lang);
             let tl = lang_code(&cfg.target_lang);
-            match crate::bridge::translate(&srcs, &sl, &tl, port) {
-                Ok(results) => {
-                    for (k, &i) in idx.iter().enumerate() {
-                        if let Some(t) = results.get(k) {
-                            if t.is_empty() {
-                                eprintln!("[translate] deepl-browser returned nothing for a block");
-                            } else {
-                                out[i] = t.clone();
-                            }
-                        }
-                    }
-                }
-                Err(e) => eprintln!("[translate] deepl-browser error: {e}"),
-            }
-            return out;
+            crate::bridge::translate(&srcs, &sl, &tl, port, cancel)?
         }
-    }
-
-    if let Some(endpoint) = cfg.endpoint.clone() {
-        let items: Vec<(String, String)> = srcs
-            .iter()
-            .enumerate()
-            .map(|(k, t)| (k.to_string(), t.clone()))
-            .collect();
-        match translate_openai(&endpoint, &cfg.api_key, &cfg.model, &items, &cfg.source_lang, &cfg.target_lang)
-        {
-            Ok(map) => {
-                for (k, &i) in idx.iter().enumerate() {
-                    if let Some(t) = map.get(&k.to_string()) {
-                        out[i] = t.clone();
-                    }
-                }
-            }
-            Err(e) => eprintln!("[translate] openai error: {e}"),
+        Some(endpoint) => {
+            let items: Vec<(String, String)> = srcs
+                .iter()
+                .enumerate()
+                .map(|(k, t)| (k.to_string(), t.clone()))
+                .collect();
+            let mut map = translate_openai(
+                endpoint,
+                &cfg.api_key,
+                &cfg.model,
+                &items,
+                &cfg.source_lang,
+                &cfg.target_lang,
+                cancel,
+            )?;
+            (0..srcs.len())
+                .map(|k| map.remove(&k.to_string()).unwrap_or_default())
+                .collect()
         }
-        return out;
+        None => GoogleTranslator::new(&cfg.source_lang, &cfg.target_lang)
+            .translate_batch(&srcs, cancel)?,
+    };
+    for (i, t) in idx.into_iter().zip(results) {
+        out[i] = t;
     }
-
-    let gt = GoogleTranslator::new(&cfg.source_lang, &cfg.target_lang);
-    let results = gt.translate_batch(&srcs);
-    for (k, &i) in idx.iter().enumerate() {
-        if let Some(t) = results.get(k) {
-            if t.is_empty() {
-                eprintln!("[translate] google returned nothing for a block");
-            } else {
-                out[i] = t.clone();
-            }
-        }
-    }
-    out
+    Ok(out)
 }
 
 fn crop_line(img: &RgbImage, r: Rect, direction: Direction) -> RgbImage {
@@ -583,3 +601,28 @@ fn uniform_bubble_color(
     Some(colors[colors.len() / 2])
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_real_text_without_a_translation_counts_as_untranslated() {
+        let page = |replies: [&str; 4]| {
+            let mut blocks: Vec<TextBlock> = ["行こう", "…!?", "", "不"]
+                .iter()
+                .map(|text| {
+                    let mut blk = TextBlock::new([0, 0, 9, 9], TextClass::TextFree, None);
+                    blk.text = text.to_string();
+                    blk
+                })
+                .collect();
+            apply_translations(&mut blocks, replies.map(String::from).to_vec());
+            blocks
+        };
+        let done = page(["Let's go", "", "", "No"]);
+        assert_eq!(untranslated(&done), 0);
+        assert_eq!(done[1].translation, "…!?", "erased punctuation is drawn back");
+        assert_eq!(untranslated(&page(["Let's go", "…!?", "", ""])), 1);
+        assert_eq!(untranslated(&page([" ", "", "", ""])), 2);
+    }
+}

@@ -21,7 +21,7 @@ impl Detector {
     }
 
     /// Detect on a single (possibly sliced) image.
-    fn detect_single(&mut self, img: &RgbImage) -> (Vec<Rect>, Vec<Rect>) {
+    fn detect_single(&mut self, img: &RgbImage) -> ort::Result<(Vec<Rect>, Vec<Rect>)> {
         let (w, h) = img.dimensions();
         let resized = image::imageops::resize(img, 640, 640, FilterType::CatmullRom);
 
@@ -35,47 +35,17 @@ impl Detector {
         let images = Array4::from_shape_vec((1, 3, 640, 640), data).unwrap();
         let sizes = Array2::from_shape_vec((1, 2), vec![w as i64, h as i64]).unwrap();
 
-        let images_t = match Tensor::from_array(images) {
-            Ok(t) => t,
-            Err(_) => return (Vec::new(), Vec::new()),
-        };
-        let sizes_t = match Tensor::from_array(sizes) {
-            Ok(t) => t,
-            Err(_) => return (Vec::new(), Vec::new()),
-        };
-
-        let outputs = match self
+        let images_t = Tensor::from_array(images)?;
+        let sizes_t = Tensor::from_array(sizes)?;
+        let outputs = self
             .session
-            .run(ort::inputs!["images" => images_t, "orig_target_sizes" => sizes_t])
-        {
-            Ok(o) => o,
-            Err(_) => return (Vec::new(), Vec::new()),
-        };
-
-        let labels_ref = match outputs["labels"].downcast_ref::<TensorValueType<i64>>() {
-            Ok(v) => v,
-            Err(_) => return (Vec::new(), Vec::new()),
-        };
-        let boxes_ref = match outputs["boxes"].downcast_ref::<TensorValueType<f32>>() {
-            Ok(v) => v,
-            Err(_) => return (Vec::new(), Vec::new()),
-        };
-        let scores_ref = match outputs["scores"].downcast_ref::<TensorValueType<f32>>() {
-            Ok(v) => v,
-            Err(_) => return (Vec::new(), Vec::new()),
-        };
-        let labels = match labels_ref.try_extract_array::<i64>() {
-            Ok(a) => a,
-            Err(_) => return (Vec::new(), Vec::new()),
-        };
-        let boxes = match boxes_ref.try_extract_array::<f32>() {
-            Ok(a) => a,
-            Err(_) => return (Vec::new(), Vec::new()),
-        };
-        let scores = match scores_ref.try_extract_array::<f32>() {
-            Ok(a) => a,
-            Err(_) => return (Vec::new(), Vec::new()),
-        };
+            .run(ort::inputs!["images" => images_t, "orig_target_sizes" => sizes_t])?;
+        let labels_ref = outputs["labels"].downcast_ref::<TensorValueType<i64>>()?;
+        let boxes_ref = outputs["boxes"].downcast_ref::<TensorValueType<f32>>()?;
+        let scores_ref = outputs["scores"].downcast_ref::<TensorValueType<f32>>()?;
+        let labels = labels_ref.try_extract_array::<i64>()?;
+        let boxes = boxes_ref.try_extract_array::<f32>()?;
+        let scores = scores_ref.try_extract_array::<f32>()?;
 
         let n = labels.shape()[1].min(boxes.shape()[1]).min(scores.shape()[1]);
         let mut bubbles = Vec::new();
@@ -97,11 +67,11 @@ impl Detector {
                 _ => {}
             }
         }
-        (bubbles, texts)
+        Ok((bubbles, texts))
     }
 
     /// Detect with webtoon-aware slicing for very tall images.
-    pub fn detect(&mut self, img: &RgbImage, webtoon: bool) -> (Vec<Rect>, Vec<Rect>) {
+    pub fn detect(&mut self, img: &RgbImage, webtoon: bool) -> ort::Result<(Vec<Rect>, Vec<Rect>)> {
         let (w, h) = img.dimensions();
         let ratio = h as f32 / w.max(1) as f32;
         if !webtoon && ratio <= 3.5 {
@@ -133,7 +103,7 @@ impl Detector {
                 continue;
             }
             let slice = image::imageops::crop_imm(img, 0, start as u32, w as u32, (end - start) as u32).to_image();
-            let (mut sb, mut st) = self.detect_single(&slice);
+            let (mut sb, mut st) = self.detect_single(&slice)?;
             for r in sb.iter_mut() {
                 r[1] += start;
                 r[3] += start;
@@ -147,7 +117,7 @@ impl Detector {
         }
         bubbles = merge_boxes_across_slices(&bubbles, h);
         texts = merge_boxes_across_slices(&texts, h);
-        (bubbles, texts)
+        Ok((bubbles, texts))
     }
 }
 
@@ -342,5 +312,19 @@ pub fn sort_blocks(blocks: &mut [TextBlock]) {
     }
     for (dst, src) in blocks.iter_mut().zip(out.into_iter()) {
         *dst = src;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_inference_is_an_error_not_an_empty_page() {
+        let model = crate::accel::unusable_model("detect");
+        let mut detector = Detector::new(&model, crate::Device::Cpu).unwrap();
+        let _ = std::fs::remove_file(&model);
+        assert!(detector.detect(&RgbImage::new(64, 64), false).is_err());
+        assert!(detector.detect(&RgbImage::new(64, 640), false).is_err());
     }
 }

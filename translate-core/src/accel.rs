@@ -169,3 +169,25 @@ pub fn backend_label(requested: Device) -> &'static str {
         "CPU (GPU derlenmedi)"
     }
 }
+
+/// Writes a tiny Identity model that loads but has none of the inputs or output
+/// shapes the pipeline expects, so running it fails.
+#[cfg(test)]
+pub(crate) fn unusable_model(name: &str) -> String {
+    fn field(number: u8, body: &[u8]) -> Vec<u8> {
+        [&[number << 3 | 2, body.len() as u8], body].concat()
+    }
+    let value = |name: &[u8]| [field(1, name), field(2, &field(1, &[1 << 3, 1]))].concat();
+    let node = [field(1, b"x"), field(2, b"y"), field(4, b"Identity")].concat();
+    let graph = [
+        field(1, &node),
+        field(2, b"g"),
+        field(11, &value(b"x")),
+        field(12, &value(b"y")),
+    ]
+    .concat();
+    let model = [vec![1 << 3, 7], field(7, &graph), field(8, &[2 << 3, 13])].concat();
+    let path = std::env::temp_dir().join(format!("mihon-{name}-{}.onnx", std::process::id()));
+    std::fs::write(&path, model).unwrap();
+    path.to_string_lossy().into_owned()
+}
