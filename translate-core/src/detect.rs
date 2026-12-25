@@ -21,7 +21,7 @@ impl Detector {
     }
 
     /// Detect on a single (possibly sliced) image.
-    fn detect_single(&mut self, img: &RgbImage) -> (Vec<Rect>, Vec<Rect>) {
+    fn detect_single(&mut self, img: &RgbImage) -> ort::Result<(Vec<Rect>, Vec<Rect>)> {
         let (w, h) = img.dimensions();
         let resized = image::imageops::resize(img, 640, 640, FilterType::CatmullRom);
 
@@ -35,47 +35,17 @@ impl Detector {
         let images = Array4::from_shape_vec((1, 3, 640, 640), data).unwrap();
         let sizes = Array2::from_shape_vec((1, 2), vec![w as i64, h as i64]).unwrap();
 
-        let images_t = match Tensor::from_array(images) {
-            Ok(t) => t,
-            Err(_) => return (Vec::new(), Vec::new()),
-        };
-        let sizes_t = match Tensor::from_array(sizes) {
-            Ok(t) => t,
-            Err(_) => return (Vec::new(), Vec::new()),
-        };
-
-        let outputs = match self
+        let images_t = Tensor::from_array(images)?;
+        let sizes_t = Tensor::from_array(sizes)?;
+        let outputs = self
             .session
-            .run(ort::inputs!["images" => images_t, "orig_target_sizes" => sizes_t])
-        {
-            Ok(o) => o,
-            Err(_) => return (Vec::new(), Vec::new()),
-        };
-
-        let labels_ref = match outputs["labels"].downcast_ref::<TensorValueType<i64>>() {
-            Ok(v) => v,
-            Err(_) => return (Vec::new(), Vec::new()),
-        };
-        let boxes_ref = match outputs["boxes"].downcast_ref::<TensorValueType<f32>>() {
-            Ok(v) => v,
-            Err(_) => return (Vec::new(), Vec::new()),
-        };
-        let scores_ref = match outputs["scores"].downcast_ref::<TensorValueType<f32>>() {
-            Ok(v) => v,
-            Err(_) => return (Vec::new(), Vec::new()),
-        };
-        let labels = match labels_ref.try_extract_array::<i64>() {
-            Ok(a) => a,
-            Err(_) => return (Vec::new(), Vec::new()),
-        };
-        let boxes = match boxes_ref.try_extract_array::<f32>() {
-            Ok(a) => a,
-            Err(_) => return (Vec::new(), Vec::new()),
-        };
-        let scores = match scores_ref.try_extract_array::<f32>() {
-            Ok(a) => a,
-            Err(_) => return (Vec::new(), Vec::new()),
-        };
+            .run(ort::inputs!["images" => images_t, "orig_target_sizes" => sizes_t])?;
+        let labels_ref = outputs["labels"].downcast_ref::<TensorValueType<i64>>()?;
+        let boxes_ref = outputs["boxes"].downcast_ref::<TensorValueType<f32>>()?;
+        let scores_ref = outputs["scores"].downcast_ref::<TensorValueType<f32>>()?;
+        let labels = labels_ref.try_extract_array::<i64>()?;
+        let boxes = boxes_ref.try_extract_array::<f32>()?;
+        let scores = scores_ref.try_extract_array::<f32>()?;
 
         let n = labels.shape()[1].min(boxes.shape()[1]).min(scores.shape()[1]);
         let mut bubbles = Vec::new();
@@ -97,43 +67,26 @@ impl Detector {
                 _ => {}
             }
         }
-        (bubbles, texts)
+        Ok((bubbles, texts))
     }
 
     /// Detect with webtoon-aware slicing for very tall images.
-    pub fn detect(&mut self, img: &RgbImage, webtoon: bool) -> (Vec<Rect>, Vec<Rect>) {
+    pub fn detect(&mut self, img: &RgbImage, webtoon: bool) -> ort::Result<(Vec<Rect>, Vec<Rect>)> {
         let (w, h) = img.dimensions();
         let ratio = h as f32 / w.max(1) as f32;
         if !webtoon && ratio <= 3.5 {
             return self.detect_single(img);
         }
         let (w, h) = (w as i32, h.max(1) as i32);
-        let slice_h = ((w as f32 * 3.0) as i32).max(1);
-        if h <= slice_h {
+        let slices = slice_spans(w, h);
+        if slices.len() == 1 {
             return self.detect_single(img);
         }
-        // Keep every slice at the same, bounded height. The last slice is
-        // shifted up (more overlap with the previous one) instead of merging
-        // with it, which used to create an oversized final slice that squashed
-        // small bottom text when resized to 640x640.
-        let overlap = ((slice_h as f32 * 0.2) as i32).max(1);
-        let effective = (slice_h - overlap).max(1);
-        let num = (((h - overlap) as f32) / effective as f32).ceil().max(1.0) as i32;
-        let span = (h - slice_h).max(0);
         let mut bubbles: Vec<Rect> = Vec::new();
         let mut texts: Vec<Rect> = Vec::new();
-        for s in 0..num {
-            let start = if num <= 1 {
-                0
-            } else {
-                (s as f32 * span as f32 / (num - 1) as f32).round() as i32
-            };
-            let end = if s == num - 1 { h } else { (start + slice_h).min(h) };
-            if end <= start {
-                continue;
-            }
+        for (start, end) in slices {
             let slice = image::imageops::crop_imm(img, 0, start as u32, w as u32, (end - start) as u32).to_image();
-            let (mut sb, mut st) = self.detect_single(&slice);
+            let (mut sb, mut st) = self.detect_single(&slice)?;
             for r in sb.iter_mut() {
                 r[1] += start;
                 r[3] += start;
@@ -147,8 +100,32 @@ impl Detector {
         }
         bubbles = merge_boxes_across_slices(&bubbles, h);
         texts = merge_boxes_across_slices(&texts, h);
-        (bubbles, texts)
+        Ok((bubbles, texts))
     }
+}
+
+/// Vertical spans (start, end) a tall page is cut into for detection.
+fn slice_spans(w: i32, h: i32) -> Vec<(i32, i32)> {
+    // The model works at 640px, so cutting a narrow strip any shorter gains
+    // nothing and could mean hundreds of slices.
+    let slice_h = ((w as f32 * 3.0) as i32).max(640);
+    if h <= slice_h {
+        return vec![(0, h)];
+    }
+    // Keep every slice at the same, bounded height. The last slice is
+    // shifted up (more overlap with the previous one) instead of merging
+    // with it, which used to create an oversized final slice that squashed
+    // small bottom text when resized to 640x640.
+    let overlap = (slice_h as f32 * 0.2) as i32;
+    let effective = slice_h - overlap;
+    let num = (((h - overlap) as f32) / effective as f32).ceil() as i32;
+    let span = h - slice_h;
+    (0..num)
+        .map(|s| {
+            let start = (s as f32 * span as f32 / (num - 1) as f32).round() as i32;
+            (start, if s == num - 1 { h } else { start + slice_h })
+        })
+        .collect()
 }
 
 /// Merge boxes detecting the same object across overlapping slices and drop
@@ -342,5 +319,29 @@ pub fn sort_blocks(blocks: &mut [TextBlock]) {
     }
     for (dst, src) in blocks.iter_mut().zip(out.into_iter()) {
         *dst = src;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn narrow_strips_are_not_cut_into_hundreds_of_slices() {
+        assert_eq!(slice_spans(1, 900).len(), 2);
+        assert_eq!(slice_spans(800, 2400), [(0, 2400)]);
+        let page = slice_spans(800, 10_000);
+        assert!(page.iter().all(|(start, end)| end - start == 2400));
+        assert!(page.windows(2).all(|pair| pair[1].0 < pair[0].1));
+        assert_eq!((page[0].0, page[page.len() - 1].1), (0, 10_000));
+    }
+
+    #[test]
+    fn failed_inference_is_an_error_not_an_empty_page() {
+        let model = crate::accel::unusable_model("detect");
+        let mut detector = Detector::new(&model, crate::Device::Cpu).unwrap();
+        let _ = std::fs::remove_file(&model);
+        assert!(detector.detect(&RgbImage::new(64, 64), false).is_err());
+        assert!(detector.detect(&RgbImage::new(64, 1000), false).is_err());
     }
 }

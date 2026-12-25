@@ -6,7 +6,7 @@
 //! loaded lazily on the first translation request, so the normal reader keeps
 //! its small idle footprint when translation is not used.
 
-use comic_translate_core::{Config, Device, Pipeline};
+use comic_translate_core::{pipeline::untranslated, Config, Device, Pipeline, TextBlock};
 use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -222,8 +222,10 @@ pub struct TranslationService {
     results: Receiver<TranslationResponse>,
 }
 
+/// Languages the bundled OCR models can read. Thai and Vietnamese are missing
+/// because the Latin dictionary lacks their letters.
 pub const SOURCE_LANGS: &[&str] = &[
-    "ja", "ko", "zh-CN", "en", "tr", "es", "fr", "de", "pt", "ru", "vi", "th", "id",
+    "ja", "ko", "zh-CN", "en", "tr", "es", "fr", "de", "pt", "ru", "id",
 ];
 pub const TARGET_LANGS: &[&str] = &[
     "tr", "en", "ja", "ko", "zh-CN", "es", "fr", "de", "pt", "ru", "ar", "vi", "th", "id",
@@ -535,6 +537,33 @@ pub fn migrate_root_cache(old_root: &Path, new_root: &Path) -> Result<(), String
     migrate_root_cache_in(&base, old_root, new_root)
 }
 
+/// Opaque page pixels. Transparent areas become white, as the reader shows them.
+fn flatten_page(decoded: image::DynamicImage) -> image::RgbImage {
+    if !decoded.color().has_alpha() {
+        return decoded.into_rgb8();
+    }
+    let rgba = decoded.into_rgba8();
+    image::RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+        let [r, g, b, alpha] = rgba.get_pixel(x, y).0;
+        let alpha = u32::from(alpha);
+        let flatten =
+            |channel: u8| ((u32::from(channel) * alpha + 255 * (255 - alpha)) / 255) as u8;
+        image::Rgb([flatten(r), flatten(g), flatten(b)])
+    })
+}
+
+/// The original text is already erased, so a page with a missing translation
+/// would keep an empty bubble if it were saved.
+fn check_translated(blocks: &[TextBlock]) -> Result<(), String> {
+    match untranslated(blocks) {
+        0 => Ok(()),
+        missing => Err(crate::trf!(
+            "Sayfadaki {missing} metin için çeviri alınamadı. Tekrar deneyin.",
+            "No translation was returned for {missing} text(s) on this page. Try again."
+        )),
+    }
+}
+
 fn translate_page(
     pipeline: &mut Option<(String, String, Pipeline)>,
     key: &TranslationKey,
@@ -568,29 +597,23 @@ fn translate_page(
     let bytes = crate::local::read_page(&key.chapter_path, &key.page_name)?;
     let decoded = image::load_from_memory(&bytes)
         .map_err(|error| crate::trf!("Sayfa görseli çözülemedi: {error}", "Could not decode page image: {error}"))?;
-    let rgb = decoded.to_rgb8();
+    let rgb = flatten_page(decoded);
     if cancel.load(Ordering::Relaxed) {
         return Ok(None);
     }
     let (_, _, pipe) = pipeline.as_mut().expect("pipeline initialized");
-    let out = pipe.analyze(rgb);
+    let out = pipe.analyze(rgb, cancel);
     if cancel.load(Ordering::Relaxed) {
         return Ok(None);
     }
+    let out = out.map_err(|error| {
+        crate::trf!(
+            "Sayfa çevrilemedi: {error}",
+            "Could not translate the page: {error}"
+        )
+    })?;
+    check_translated(&out.blocks)?;
     let text_found = out.blocks.iter().any(|block| !block.text.trim().is_empty());
-    if text_found {
-        let translated_any = out
-            .blocks
-            .iter()
-            .any(|block| !block.translation.trim().is_empty());
-        if !translated_any {
-            return Err(crate::trf!(
-                "Çeviri servisine ulaşılamadı veya metin çevrilemedi.",
-                "Could not reach the translation service or translate the text."
-            )
-            .to_string());
-        }
-    }
     let image = if text_found {
         pipe.render(&out.background, &out.blocks)
     } else {
@@ -685,10 +708,47 @@ mod tests {
         assert!(is_source_lang("ja"));
         assert!(is_source_lang("tr"));
         assert!(!is_source_lang("xx"));
+        for unreadable in ["th", "vi"] {
+            assert!(!is_source_lang(unreadable));
+            assert!(is_target_lang(unreadable));
+        }
         assert!(is_target_lang("tr"));
         assert!(is_target_lang("en"));
         assert!(!is_target_lang("xx"));
         assert!(!language_label("ja").is_empty());
+    }
+
+    #[test]
+    fn saved_unreadable_source_languages_fall_back_to_the_default() {
+        for (saved, expected) in [("th", "ja"), ("vi", "ja"), ("ko", "ko"), ("zh-CN", "zh-CN")] {
+            let settings = crate::settings::AppSettings::from_text(&format!(
+                "translate_source={saved}\ntranslate_target=th\n"
+            ));
+            assert_eq!(settings.translation_source, expected);
+            assert_eq!(settings.translation_target, "th");
+        }
+    }
+
+    #[test]
+    fn pages_with_an_untranslated_block_are_rejected() {
+        use comic_translate_core::types::TextClass;
+        let mut blocks = vec![TextBlock::new([0, 0, 9, 9], TextClass::TextFree, None); 2];
+        for block in &mut blocks {
+            block.text = "text".into();
+        }
+        blocks[0].translation = "metin".into();
+        assert!(check_translated(&blocks).unwrap_err().contains('1'));
+        blocks[1].translation = "metin".into();
+        assert_eq!(check_translated(&blocks), Ok(()));
+    }
+
+    #[test]
+    fn transparent_pages_are_flattened_onto_white() {
+        let page = image::RgbaImage::from_fn(3, 1, |x, _| {
+            image::Rgba([0, 0, 0, [0, 128, 255][x as usize]])
+        });
+        let flat = flatten_page(image::DynamicImage::ImageRgba8(page));
+        assert_eq!(flat.as_raw(), &[255, 255, 255, 127, 127, 127, 0, 0, 0]);
     }
 
     #[test]

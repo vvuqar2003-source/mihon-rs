@@ -2,17 +2,17 @@
 
 use crate::accel::Device;
 use crate::detect::{build_blocks, sort_blocks, Detector};
-use crate::fonts;
+use crate::fonts::{self, FontSet};
 use crate::imageutil;
 use crate::inpaint::Inpainter;
 use crate::lines::split_lines;
 use crate::ocr::{is_no_space_lang, Recognizer};
 use crate::render::{render_blocks, RenderOptions};
-use crate::translate::{lang_code, translate_openai, GoogleTranslator};
+use crate::translate::{check_cancel, lang_code, translate_openai, GoogleTranslator};
 use crate::types::*;
-use ab_glyph::FontVec;
 use image::RgbImage;
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 
 #[derive(Clone)]
 pub struct Config {
@@ -73,7 +73,7 @@ pub struct PageOutput {
 /// Standalone text renderer used to redraw a page after an edit (the GUI owns
 /// one so it does not need the whole ONNX pipeline).
 pub struct Renderer {
-    pub font: FontVec,
+    pub font: FontSet,
     pub opt: RenderOptions,
 }
 
@@ -104,7 +104,7 @@ pub struct Pipeline {
     detector: Detector,
     recognizer: Recognizer,
     inpainter: Option<Inpainter>,
-    font: FontVec,
+    font: FontSet,
     opt: RenderOptions,
     cfg: Config,
 }
@@ -154,11 +154,11 @@ impl Pipeline {
 
     /// Full page: analyse, then draw the translation on top of the inpainted
     /// background. Used by the CLI.
-    pub fn process(&mut self, img: RgbImage) -> RgbImage {
-        let out = self.analyze(img);
+    pub fn process(&mut self, img: RgbImage) -> Result<RgbImage, String> {
+        let out = self.analyze(img, &AtomicBool::new(false))?;
         let result = self.render(&out.background, &out.blocks);
         self.notify(1.0, "Tamamlandı.");
-        result
+        Ok(result)
     }
 
     /// Draw `blocks` onto a copy of `background`.
@@ -170,16 +170,20 @@ impl Pipeline {
 
     /// Detect text regions and run OCR on one page. Translation is left to the
     /// caller so a whole chapter can be sent to DeepL in one batch.
-    pub fn ocr_page(&mut self, img: &RgbImage) -> Vec<TextBlock> {
+    pub fn ocr_page(&mut self, img: &RgbImage, cancel: &AtomicBool) -> Result<Vec<TextBlock>, String> {
         self.notify(0.05, "Metin bölgeleri aranıyor…");
-        let (bubbles, texts) = self.detector.detect(img, self.cfg.webtoon);
+        let (bubbles, texts) = self
+            .detector
+            .detect(img, self.cfg.webtoon)
+            .map_err(|e| format!("detector: {e}"))?;
         let mut blocks = build_blocks(img, &texts, &bubbles);
         if self.cfg.verbose {
             eprintln!("[detect] {} block(s)", blocks.len());
         }
         if blocks.is_empty() {
-            return blocks;
+            return Ok(blocks);
         }
+        check_cancel(cancel)?;
         self.notify(0.15, &format!("{} bölge bulundu, metin okunuyor…", blocks.len()));
 
         let src_code = lang_code(&self.cfg.source_lang);
@@ -194,7 +198,11 @@ impl Pipeline {
             all_crops.extend(blk.lines.iter().map(|r| crop_line(img, *r, blk.direction)));
             ranges.push((start, all_crops.len()));
         }
-        let all_texts = self.recognizer.recognize(&all_crops);
+        check_cancel(cancel)?;
+        let all_texts = self
+            .recognizer
+            .recognize(&all_crops)
+            .map_err(|e| format!("ocr: {e}"))?;
         for (blk, (start, end)) in blocks.iter_mut().zip(ranges) {
             blk.texts = all_texts[start..end]
                 .iter()
@@ -211,13 +219,18 @@ impl Pipeline {
             }
         }
         sort_blocks(&mut blocks);
-        blocks
+        Ok(blocks)
     }
 
     /// Erase the original text from `img`. The blocks keep their translations.
-    fn inpaint_page(&mut self, img: &mut RgbImage, blocks: &[TextBlock], only_translated: bool) {
+    fn inpaint_page(
+        &mut self,
+        img: &mut RgbImage,
+        blocks: &[TextBlock],
+        only_translated: bool,
+    ) -> Result<(), String> {
         self.notify(0.6, "Orijinal yazı temizleniyor…");
-        let Some(inpainter) = self.inpainter.as_mut() else { return };
+        let Some(inpainter) = self.inpainter.as_mut() else { return Ok(()) };
         let (w, h) = img.dimensions();
         let mut mask = vec![0u8; (w * h) as usize];
         // Union of the mask rectangles belonging to each block, so the
@@ -228,7 +241,7 @@ impl Pipeline {
         // silinmemeli, aksi hâlde orijinal yazı kaybolur.
         let should_erase = |blk: &TextBlock| -> bool {
             if only_translated {
-                blk.translation.trim().chars().count() >= 2
+                !blk.translation.trim().is_empty()
             } else {
                 !blk.text.trim().is_empty()
             }
@@ -295,7 +308,9 @@ impl Pipeline {
             if self.cfg.verbose {
                 eprintln!("[inpaint] running AOT");
             }
-            let clean = inpainter.inpaint(img, &mask);
+            let clean = inpainter
+                .inpaint(img, &mask)
+                .map_err(|e| format!("inpaint: {e}"))?;
             if std::env::var("CT_DEBUG_IMAGES").is_ok() {
                 let _ = clean.save("debug_aot_rust.png");
                 let mut mv = image::GrayImage::new(w, h);
@@ -314,34 +329,36 @@ impl Pipeline {
                 }
             }
         }
+        Ok(())
     }
 
     /// Çeviri beklerken arka planı hazırla: orijinal yazıyı tüm bloklardan siler.
     /// `analyze` ile aynı maskeyi kullanır; yeni metin sonradan yazılır.
-    pub fn erase_text(&mut self, img: &mut RgbImage, blocks: &[TextBlock]) {
-        self.inpaint_page(img, blocks, false);
+    pub fn erase_text(&mut self, img: &mut RgbImage, blocks: &[TextBlock]) -> Result<(), String> {
+        self.inpaint_page(img, blocks, false)
     }
 
     /// Inpaint one page whose blocks already carry translations.
-    pub fn finish_page(&mut self, mut img: RgbImage, blocks: Vec<TextBlock>) -> PageOutput {
-        self.inpaint_page(&mut img, &blocks, true);
+    pub fn finish_page(&mut self, mut img: RgbImage, blocks: Vec<TextBlock>) -> Result<PageOutput, String> {
+        self.inpaint_page(&mut img, &blocks, true)?;
         self.notify(0.85, "Yeni metin hazırlanıyor…");
-        PageOutput {
+        Ok(PageOutput {
             background: img,
             blocks,
-        }
+        })
     }
 
     /// Detect -> OCR -> translate -> inpaint. Returns the clean background plus
-    /// the (editable) blocks; no translated text is drawn yet.
-    pub fn analyze(&mut self, mut img: RgbImage) -> PageOutput {
-        let mut blocks = self.ocr_page(&img);
+    /// the (editable) blocks; no translated text is drawn yet. Setting `cancel`
+    /// makes it return an error at the next step.
+    pub fn analyze(&mut self, mut img: RgbImage, cancel: &AtomicBool) -> Result<PageOutput, String> {
+        let mut blocks = self.ocr_page(&img, cancel)?;
         if blocks.is_empty() {
             self.notify(0.9, "Metin bulunamadı.");
-            return PageOutput {
+            return Ok(PageOutput {
                 background: img,
                 blocks,
-            };
+            });
         }
 
         // ---- Translate ----
@@ -351,36 +368,58 @@ impl Pipeline {
         self.notify(0.45, "Çeviri yapılıyor…");
         let texts: Vec<String> = blocks.iter().map(|b| b.text.clone()).collect();
         let tx_cfg = self.cfg.clone();
-        let (tx, rx) = std::sync::mpsc::channel::<Vec<String>>();
 
-        std::thread::scope(|scope| {
-            scope.spawn(move || {
-                let _ = tx.send(translate_texts(&tx_cfg, &texts));
-            });
+        check_cancel(cancel)?;
+        let translations = std::thread::scope(|scope| {
+            let translation = scope.spawn(|| translate_texts(&tx_cfg, &texts, cancel));
 
             // ---- Inpaint ----
-            self.inpaint_page(&mut img, &blocks, false);
-        });
-
-        let translations = rx.recv().unwrap_or_default();
-        for (blk, t) in blocks.iter_mut().zip(translations) {
-            if !blk.text.trim().is_empty() && !t.is_empty() {
-                blk.translation = t;
-            }
-        }
+            self.inpaint_page(&mut img, &blocks, false)?;
+            translation
+                .join()
+                .unwrap_or_else(|_| Err("translation thread stopped".into()))
+        })?;
+        apply_translations(&mut blocks, translations);
 
         self.notify(0.85, "Yeni metin hazırlanıyor…");
-        PageOutput {
+        Ok(PageOutput {
             background: img,
             blocks,
+        })
+    }
+}
+
+/// Hand each block its translation. Text without letters or digits ("…!?")
+/// needs none, so it is drawn back as it was if the service returned nothing.
+fn apply_translations(blocks: &mut [TextBlock], translations: Vec<String>) {
+    for (blk, t) in blocks.iter_mut().zip(translations) {
+        if blk.text.trim().is_empty() {
+            continue;
+        }
+        if !t.trim().is_empty() {
+            blk.translation = t;
+        } else if !blk.text.chars().any(char::is_alphanumeric) {
+            blk.translation = blk.text.clone();
         }
     }
 }
 
+/// Number of blocks whose text was erased but has no translation to draw.
+pub fn untranslated(blocks: &[TextBlock]) -> usize {
+    blocks
+        .iter()
+        .filter(|blk| !blk.text.trim().is_empty() && blk.translation.trim().is_empty())
+        .count()
+}
+
 /// Translate a list of source strings, returning one translation per input
-/// (empty strings stay empty). Safe to run on a background thread while the
-/// inpainter uses the GPU.
-pub(crate) fn translate_texts(cfg: &Config, texts: &[String]) -> Vec<String> {
+/// (empty strings stay empty, as do texts the service gave no answer for).
+/// Safe to run on a background thread while the inpainter uses the GPU.
+pub(crate) fn translate_texts(
+    cfg: &Config,
+    texts: &[String],
+    cancel: &AtomicBool,
+) -> Result<Vec<String>, String> {
     let mut out = vec![String::new(); texts.len()];
     let idx: Vec<usize> = texts
         .iter()
@@ -389,66 +428,44 @@ pub(crate) fn translate_texts(cfg: &Config, texts: &[String]) -> Vec<String> {
         .map(|(i, _)| i)
         .collect();
     if idx.is_empty() {
-        return out;
+        return Ok(out);
     }
     let srcs: Vec<String> = idx.iter().map(|&i| texts[i].clone()).collect();
 
-    // --endpoint deepl-browser:// : metinleri Brave/DeepL uzantısına çevirtir.
-    if let Some(endpoint) = cfg.endpoint.as_deref() {
-        if crate::bridge::is_bridge_endpoint(endpoint) {
+    let results = match cfg.endpoint.as_deref() {
+        // --endpoint deepl-browser:// : metinleri Brave/DeepL uzantısına çevirtir.
+        Some(endpoint) if crate::bridge::is_bridge_endpoint(endpoint) => {
             let port = crate::bridge::parse_port(endpoint);
             let sl = lang_code(&cfg.source_lang);
             let tl = lang_code(&cfg.target_lang);
-            match crate::bridge::translate(&srcs, &sl, &tl, port) {
-                Ok(results) => {
-                    for (k, &i) in idx.iter().enumerate() {
-                        if let Some(t) = results.get(k) {
-                            if t.is_empty() {
-                                eprintln!("[translate] deepl-browser returned nothing for a block");
-                            } else {
-                                out[i] = t.clone();
-                            }
-                        }
-                    }
-                }
-                Err(e) => eprintln!("[translate] deepl-browser error: {e}"),
-            }
-            return out;
+            crate::bridge::translate(&srcs, &sl, &tl, port, cancel)?
         }
-    }
-
-    if let Some(endpoint) = cfg.endpoint.clone() {
-        let items: Vec<(String, String)> = srcs
-            .iter()
-            .enumerate()
-            .map(|(k, t)| (k.to_string(), t.clone()))
-            .collect();
-        match translate_openai(&endpoint, &cfg.api_key, &cfg.model, &items, &cfg.source_lang, &cfg.target_lang)
-        {
-            Ok(map) => {
-                for (k, &i) in idx.iter().enumerate() {
-                    if let Some(t) = map.get(&k.to_string()) {
-                        out[i] = t.clone();
-                    }
-                }
-            }
-            Err(e) => eprintln!("[translate] openai error: {e}"),
+        Some(endpoint) => {
+            let items: Vec<(String, String)> = srcs
+                .iter()
+                .enumerate()
+                .map(|(k, t)| (k.to_string(), t.clone()))
+                .collect();
+            let mut map = translate_openai(
+                endpoint,
+                &cfg.api_key,
+                &cfg.model,
+                &items,
+                &cfg.source_lang,
+                &cfg.target_lang,
+                cancel,
+            )?;
+            (0..srcs.len())
+                .map(|k| map.remove(&k.to_string()).unwrap_or_default())
+                .collect()
         }
-        return out;
+        None => GoogleTranslator::new(&cfg.source_lang, &cfg.target_lang)
+            .translate_batch(&srcs, cancel)?,
+    };
+    for (i, t) in idx.into_iter().zip(results) {
+        out[i] = t;
     }
-
-    let gt = GoogleTranslator::new(&cfg.source_lang, &cfg.target_lang);
-    let results = gt.translate_batch(&srcs);
-    for (k, &i) in idx.iter().enumerate() {
-        if let Some(t) = results.get(k) {
-            if t.is_empty() {
-                eprintln!("[translate] google returned nothing for a block");
-            } else {
-                out[i] = t.clone();
-            }
-        }
-    }
-    out
+    Ok(out)
 }
 
 fn crop_line(img: &RgbImage, r: Rect, direction: Direction) -> RgbImage {
@@ -463,7 +480,9 @@ fn crop_line(img: &RgbImage, r: Rect, direction: Direction) -> RgbImage {
 
 /// Keep the mask inside the inscribed ellipse of each speech bubble so the
 /// original bubble outline is never erased and the erase cannot leak past the
-/// bubble. `regions[i]` is the union of block `i`'s mask rectangles.
+/// bubble. Rectangular captions are detected as bubbles too and their lines run
+/// into the corners, so there the lines themselves stay masked, up to the inset
+/// bubble rectangle. `regions[i]` is the union of block `i`'s mask rectangles.
 fn clip_mask_to_bubbles(
     mask: &mut [u8],
     blocks: &[TextBlock],
@@ -488,9 +507,36 @@ fn clip_mask_to_bubbles(
         let cy = (b[1] + b[3]) as f32 / 2.0;
         let rx = (bw / 2.0 - inset).max(1.0);
         let ry = (bh / 2.0 - inset).max(1.0);
+        let margin = inset.ceil() as i32;
+        let inner = [b[0] + margin, b[1] + margin, b[2] - margin, b[3] - margin];
+        let in_ellipse = |x: i32, y: i32| {
+            let dx = (x as f32 - cx) / rx;
+            let dy = (y as f32 - cy) / ry;
+            dx * dx + dy * dy <= 1.0
+        };
+        // Lines cannot reach past the ellipse of a round bubble. If they do,
+        // the generous line padding would run into the straight border.
+        let rectangular = blk.lines.iter().any(|l| {
+            [(l[0], l[1]), (l[2], l[1]), (l[0], l[3]), (l[2], l[3])]
+                .iter()
+                .any(|&(x, y)| !in_ellipse(x, y))
+        });
+        let near_line = |x: i32, y: i32, pad: i32| {
+            blk.lines
+                .iter()
+                .any(|l| contains([l[0] - pad, l[1] - pad, l[2] + pad, l[3] + pad], x, y))
+        };
+        let keep = |x: i32, y: i32| {
+            if in_ellipse(x, y) {
+                !rectangular || contains(blk.rect, x, y) || near_line(x, y, 4)
+            } else {
+                contains(inner, x, y) && near_line(x, y, 0)
+            }
+        };
         // Cover every masked pixel of this block (line boxes can stick out past
         // the bubble) plus the 2px dilation, then clear everything outside the
-        // ellipse. Nothing masked can survive past the bubble after this.
+        // ellipse and the lines. Nothing masked can survive past the bubble
+        // after this.
         let u = merge_boxes(b, r0);
         let region = [
             (u[0] - 6).max(0),
@@ -500,14 +546,16 @@ fn clip_mask_to_bubbles(
         ];
         for y in region[1]..region[3] {
             for x in region[0]..region[2] {
-                let dx = (x as f32 - cx) / rx;
-                let dy = (y as f32 - cy) / ry;
-                if dx * dx + dy * dy > 1.0 {
+                if !keep(x, y) {
                     mask[y as usize * w as usize + x as usize] = 0;
                 }
             }
         }
     }
+}
+
+fn contains(r: Rect, x: i32, y: i32) -> bool {
+    x >= r[0] && x < r[2] && y >= r[1] && y < r[3]
 }
 
 fn fill_rect(mask: &mut [u8], w: u32, h: u32, r: Rect) {
@@ -583,3 +631,70 @@ fn uniform_bubble_color(
     Some(colors[colors.len() / 2])
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_real_text_without_a_translation_counts_as_untranslated() {
+        let page = |replies: [&str; 4]| {
+            let mut blocks: Vec<TextBlock> = ["行こう", "…!?", "", "不"]
+                .iter()
+                .map(|text| {
+                    let mut blk = TextBlock::new([0, 0, 9, 9], TextClass::TextFree, None);
+                    blk.text = text.to_string();
+                    blk
+                })
+                .collect();
+            apply_translations(&mut blocks, replies.map(String::from).to_vec());
+            blocks
+        };
+        let done = page(["Let's go", "", "", "No"]);
+        assert_eq!(untranslated(&done), 0);
+        assert_eq!(done[1].translation, "…!?", "erased punctuation is drawn back");
+        assert_eq!(untranslated(&page(["Let's go", "…!?", "", ""])), 1);
+        assert_eq!(untranslated(&page([" ", "", "", ""])), 2);
+    }
+
+    const W: u32 = 400;
+    const H: u32 = 240;
+
+    /// Clips a mask that covers the whole page around one bubble block.
+    fn clipped_mask(bubble: Rect, lines: &[Rect]) -> impl Fn(i32, i32) -> bool {
+        let rect = lines.iter().copied().reduce(merge_boxes).unwrap();
+        let mut blk = TextBlock::new(rect, TextClass::TextBubble, Some(bubble));
+        blk.lines = lines.to_vec();
+        let mut mask = vec![255u8; (W * H) as usize];
+        clip_mask_to_bubbles(&mut mask, &[blk], &[Some([0, 0, W as i32, H as i32])], W, H);
+        move |x, y| mask[y as usize * W as usize + x as usize] > 0
+    }
+
+    #[test]
+    fn caption_lines_are_erased_into_the_corners_but_not_the_border() {
+        let masked = clipped_mask([20, 20, 380, 220], &[[30, 28, 370, 70], [30, 170, 370, 212]]);
+        for (x, y) in [(31, 29), (369, 29), (31, 211), (369, 211)] {
+            assert!(masked(x, y), "letter at {x},{y} must be erased");
+        }
+        for (x, y) in [(20, 120), (21, 50), (379, 50), (200, 20), (200, 219), (25, 25)] {
+            assert!(!masked(x, y), "border at {x},{y} must stay");
+        }
+        // The detected box is often a little larger than the caption, so the
+        // padding of the middle line must not reach its real border.
+        let masked = clipped_mask([20, 20, 380, 220], &[[40, 28, 360, 70], [40, 100, 360, 140]]);
+        assert!(masked(37, 120) && !masked(28, 120) && !masked(372, 120));
+        // A line box reaching past the caption still stops at its border.
+        let masked = clipped_mask([20, 20, 380, 220], &[[10, 28, 390, 70]]);
+        assert!(!masked(21, 50) && !masked(379, 50) && masked(30, 50));
+    }
+
+    #[test]
+    fn round_bubbles_keep_their_outline() {
+        let masked = clipped_mask([20, 20, 380, 220], &[[90, 70, 310, 110], [90, 130, 310, 170]]);
+        assert!(masked(200, 120));
+        for step in 0..360 {
+            let a = (step as f32).to_radians();
+            let (x, y) = (200.0 + 179.0 * a.cos(), 120.0 + 99.0 * a.sin());
+            assert!(!masked(x as i32, y as i32), "outline erased at {x},{y}");
+        }
+    }
+}

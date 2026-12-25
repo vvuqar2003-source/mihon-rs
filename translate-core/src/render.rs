@@ -1,10 +1,11 @@
 //! Translation rendering: word wrap, font-size fitting and outlined drawing.
 
+use crate::fonts::FontSet;
 use crate::ocr::is_no_space_lang;
 use crate::types::{rect_h, rect_w, TextBlock};
-use ab_glyph::Font;
 use image::RgbImage;
 use imageproc::drawing::{draw_text_mut, text_size};
+use unicode_bidi::{BidiInfo, Level};
 
 pub struct RenderOptions {
     pub min_font: f32,
@@ -34,12 +35,14 @@ impl Default for RenderOptions {
     }
 }
 
-fn line_size<F: Font>(font: &F, size: f32, text: &str) -> (i32, i32) {
-    let (w, h) = text_size(size, font, text);
-    (w as i32, h as i32)
+fn line_size(font: &FontSet, size: f32, text: &str) -> (i32, i32) {
+    font.runs(size, text).iter().fold((0, 0), |(w, h), run| {
+        let (run_w, run_h) = text_size(run.size, run.font, run.text);
+        (w + run_w as i32, h.max(run_h as i32))
+    })
 }
 
-fn wrap_text<F: Font>(font: &F, size: f32, text: &str, max_w: i32, no_space: bool) -> Vec<String> {
+fn wrap_text(font: &FontSet, size: f32, text: &str, max_w: i32, no_space: bool) -> Vec<String> {
     let mut lines = Vec::new();
     for paragraph in text.replace("\r\n", "\n").replace('\r', "\n").split('\n') {
         if no_space {
@@ -102,7 +105,7 @@ fn wrap_text<F: Font>(font: &F, size: f32, text: &str, max_w: i32, no_space: boo
     lines
 }
 
-fn block_size<F: Font>(font: &F, size: f32, lines: &[String], spacing: f32) -> (i32, i32) {
+fn block_size(font: &FontSet, size: f32, lines: &[String], spacing: f32) -> (i32, i32) {
     let mut w = 0i32;
     let mut h = 0i32;
     for (i, l) in lines.iter().enumerate() {
@@ -125,7 +128,7 @@ pub struct Ellipse {
 }
 
 /// Does a wrapped block fit inside an ellipse (used for speech bubbles)?
-fn fits_ellipse<F: Font>(font: &F, size: f32, lines: &[String], e: Ellipse) -> bool {
+fn fits_ellipse(font: &FontSet, size: f32, lines: &[String], e: Ellipse) -> bool {
     let (_w, th) = block_size(font, size, lines, 1.0);
     if th as f32 > 2.0 * e.ry * 0.92 {
         return false;
@@ -147,8 +150,8 @@ fn fits_ellipse<F: Font>(font: &F, size: f32, lines: &[String], e: Ellipse) -> b
 
 /// Try to fit `text` at `size`, trying narrower wrap widths inside ellipses
 /// so edge lines can stay inside the bubble instead of shrinking all text.
-fn try_fit<F: Font>(
-    font: &F,
+fn try_fit(
+    font: &FontSet,
     size: f32,
     text: &str,
     box_w: i32,
@@ -178,8 +181,8 @@ fn try_fit<F: Font>(
 }
 
 /// Find the largest font size whose wrapped text fits the box (and ellipse).
-pub fn fit_text<F: Font>(
-    font: &F,
+pub fn fit_text(
+    font: &FontSet,
     text: &str,
     box_w: i32,
     box_h: i32,
@@ -241,12 +244,99 @@ mod tests {
         assert!(lines.len() > 1);
         assert!(lines.iter().all(|l| line_size(&font, 20.0, l).0 <= 60));
     }
+
+    #[test]
+    fn arabic_letters_join_and_run_right_to_left() {
+        // Initial seen, the final lam-alef ligature, isolated meem.
+        let joined = ar_reshaper::reshape_line("سلام");
+        assert_eq!(joined, "\u{FEB3}\u{FEFC}\u{FEE1}");
+        assert_eq!(visual_order(&joined), "\u{FEE1}\u{FEFC}\u{FEB3}");
+    }
+
+    #[test]
+    fn numbers_and_latin_words_keep_their_direction_in_arabic_lines() {
+        assert_eq!(visual_order("אב Tokyo 12!"), "!Tokyo 12 בא");
+        assert_eq!(visual_order("א (ב)"), "(ב) א");
+        assert_eq!(visual_order(""), "");
+    }
+
+    #[test]
+    fn arabic_blocks_are_reordered_when_drawn() {
+        // The bundled font has no Arabic, but the place of the "!" shows the order.
+        let (font, _) = crate::fonts::load("en").unwrap();
+        let left_edge_ink = |lang: &str| {
+            let mut img = RgbImage::from_pixel(300, 80, image::Rgb([255; 3]));
+            let mut blk = TextBlock::new([0, 0, 300, 80], crate::types::TextClass::TextFree, None);
+            blk.translation = "777777 !".into();
+            let opt = RenderOptions { target_lang: lang.into(), ..Default::default() };
+            render_blocks(&mut img, &[blk], &font, &opt);
+            let xs: Vec<u32> = img
+                .enumerate_pixels()
+                .filter(|(_, _, p)| p.0[0] < 128)
+                .map(|(x, _, _)| x)
+                .collect();
+            // The line starts with a wide "7" or a thin "!".
+            let left = *xs.iter().min().unwrap();
+            xs.iter().filter(|x| **x < left + 12).count()
+        };
+        assert!(left_edge_ink("ar") < left_edge_ink("en"));
+    }
+
+    fn ink_after_rendering(translation: &str) -> usize {
+        let (font, _) = crate::fonts::load("en").unwrap();
+        let mut img = RgbImage::from_pixel(120, 80, image::Rgb([255; 3]));
+        let mut blk = TextBlock::new([10, 10, 110, 70], crate::types::TextClass::TextFree, None);
+        blk.translation = translation.into();
+        render_blocks(&mut img, &[blk], &font, &RenderOptions::default());
+        img.pixels().filter(|p| p.0[0] < 128).count()
+    }
+
+    #[test]
+    fn latin_text_in_a_script_font_is_drawn_with_real_letters() {
+        let fonts = crate::fonts::tests::thai_without_latin();
+        let draw = |text: &str| {
+            let mut img = RgbImage::from_pixel(200, 60, image::Rgb([255; 3]));
+            draw_line(&mut img, image::Rgb([0; 3]), 5, 5, 30.0, &fonts, text);
+            img
+        };
+        // Missing glyphs would all be the same box.
+        assert_ne!(draw("W"), draw("l"));
+        let (w, thai) = (line_size(&fonts, 30.0, "W").0, line_size(&fonts, 30.0, "ก").0);
+        assert!(w > line_size(&fonts, 30.0, "l").0);
+        assert_eq!(line_size(&fonts, 30.0, "กWก").0, 2 * thai + w);
+        // The last letter starts after the fallback run.
+        let ink_right = |text: &str| {
+            draw(text).enumerate_pixels().filter(|(_, _, p)| p.0[0] < 128).map(|(x, _, _)| x).max()
+        };
+        assert_eq!(ink_right("กWก").unwrap() as i32, ink_right("ก").unwrap() as i32 + thai + w);
+    }
+
+    #[test]
+    fn one_character_translations_are_drawn() {
+        assert!(ink_after_rendering("I") > 0);
+        assert_eq!(ink_after_rendering(" "), 0);
+    }
 }
 
-fn draw_multiline<F: Font>(
+fn draw_line(
+    img: &mut RgbImage,
+    color: image::Rgb<u8>,
+    mut x: i32,
+    y: i32,
+    size: f32,
+    font: &FontSet,
+    text: &str,
+) {
+    for run in font.runs(size, text) {
+        draw_text_mut(img, color, x, y + run.dy, run.size, run.font, run.text);
+        x += text_size(run.size, run.font, run.text).0 as i32;
+    }
+}
+
+fn draw_multiline(
     img: &mut RgbImage,
     lines: &[String],
-    font: &F,
+    font: &FontSet,
     size: f32,
     x: i32,
     y: i32,
@@ -276,24 +366,57 @@ fn draw_multiline<F: Font>(
         };
         if outline {
             for (dx, dy) in offsets {
-                draw_text_mut(img, image::Rgb([255, 255, 255]), lx + dx, cy + dy, size, font, line);
+                draw_line(img, image::Rgb([255, 255, 255]), lx + dx, cy + dy, size, font, line);
             }
         }
-        draw_text_mut(img, color, lx, cy, size, font, line);
+        draw_line(img, color, lx, cy, size, font, line);
         // Advance by the same line height + gap that `block_size` measures.
         cy += lh + (size * spacing * 0.15) as i32;
     }
 }
 
+fn is_rtl_lang(code: &str) -> bool {
+    let c = code.to_ascii_lowercase();
+    c.starts_with("ar") || c.starts_with("fa") || c.starts_with("he")
+}
+
+/// Turn one wrapped right-to-left line into left-to-right drawing order.
+/// Numbers and Latin words inside it keep their own direction.
+fn visual_order(line: &str) -> String {
+    let info = BidiInfo::new(line, Some(Level::rtl()));
+    let Some(para) = info.paragraphs.first() else { return line.to_string() };
+    let (levels, runs) = info.visual_runs(para, para.range.clone());
+    let mut out = String::with_capacity(line.len());
+    for run in runs {
+        if levels[run.start].is_rtl() {
+            out.extend(line[run].chars().rev().map(mirrored));
+        } else {
+            out.push_str(&line[run]);
+        }
+    }
+    out
+}
+
+/// Brackets open towards the reading direction.
+fn mirrored(ch: char) -> char {
+    const PAIRS: [(char, char); 6] =
+        [('(', ')'), ('[', ']'), ('{', '}'), ('<', '>'), ('«', '»'), ('‹', '›')];
+    PAIRS
+        .iter()
+        .find_map(|&(a, b)| if ch == a { Some(b) } else if ch == b { Some(a) } else { None })
+        .unwrap_or(ch)
+}
+
 /// Draw every translated block onto `img`.
-pub fn render_blocks<F: Font>(
+pub fn render_blocks(
     img: &mut RgbImage,
     blocks: &[TextBlock],
-    font: &F,
+    font: &FontSet,
     opt: &RenderOptions,
 ) {
+    let rtl = is_rtl_lang(&opt.target_lang);
     for blk in blocks {
-        if blk.translation.trim().is_empty() || blk.translation.chars().count() < 2 {
+        if blk.translation.trim().is_empty() {
             continue;
         }
         let mut rect = blk.rect;
@@ -312,10 +435,22 @@ pub fn render_blocks<F: Font>(
         }
         let bw = rect_w(rect).max(4);
         let bh = rect_h(rect).max(4);
-        let (lines, size) = match blk.font_size {
-            Some(s) => (wrap_text(font, s, &blk.translation, bw, is_no_space_lang(&opt.target_lang)), s),
-            None => fit_text(font, &blk.translation, bw, bh, opt, ellipse),
+        // Join Arabic letters first so wrapping measures the shapes drawn; the
+        // lines can only be reordered once they are known.
+        let text = if rtl {
+            ar_reshaper::reshape_line(&blk.translation)
+        } else {
+            blk.translation.clone()
         };
+        let (mut lines, size) = match blk.font_size {
+            Some(s) => (wrap_text(font, s, &text, bw, is_no_space_lang(&opt.target_lang)), s),
+            None => fit_text(font, &text, bw, bh, opt, ellipse),
+        };
+        if rtl {
+            for line in &mut lines {
+                *line = visual_order(line);
+            }
+        }
         let color = blk
             .font_color
             .map(|c| image::Rgb(c))

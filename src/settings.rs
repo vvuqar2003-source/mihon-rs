@@ -568,7 +568,7 @@ impl AppSettings {
             }
             if key == "translate_source" {
                 let value = value.trim();
-                if !value.is_empty() && value.len() <= 16 && value.is_ascii() {
+                if crate::translation::is_source_lang(value) {
                     settings.translation_source = value.to_string();
                 }
                 continue;

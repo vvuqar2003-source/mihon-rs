@@ -1,6 +1,6 @@
 //! Font selection for the target language (Windows, Linux and macOS).
 
-use ab_glyph::FontVec;
+use ab_glyph::{Font, FontArc, FontRef, FontVec};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -9,6 +9,91 @@ use std::sync::OnceLock;
 /// always has a usable font even on minimal Linux systems without fonts.
 const BUNDLED_FONT: &[u8] = include_bytes!("../assets/NotoSans-Regular.ttf");
 const BUNDLED_FONT_NAME: &str = "NotoSans-Regular.ttf";
+
+/// The font for the target script plus the bundled Noto Sans for characters it
+/// lacks (script fonts often come without Latin letters and digits).
+pub struct FontSet {
+    main: FontArc,
+    fallback: FontArc,
+    /// Fallback size relative to the main font so both share one em size.
+    fallback_scale: f32,
+}
+
+/// Part of a line drawn with a single font.
+pub struct Run<'a> {
+    pub font: &'a FontArc,
+    pub size: f32,
+    /// Distance to move down so the run sits on the main font's baseline.
+    pub dy: i32,
+    pub text: &'a str,
+}
+
+impl FontSet {
+    fn new(main: FontArc) -> Result<Self, String> {
+        let fallback = FontRef::try_from_slice(BUNDLED_FONT).map_err(|e| e.to_string())?.into();
+        let height_per_em = |font: &FontArc| {
+            font.units_per_em().map(|em| font.height_unscaled() / em).filter(|h| *h > 0.0)
+        };
+        let fallback_scale = match (height_per_em(&fallback), height_per_em(&main)) {
+            (Some(fallback), Some(main)) => fallback / main,
+            _ => 1.0,
+        };
+        Ok(Self { main, fallback, fallback_scale })
+    }
+
+    fn uses_fallback(&self, ch: char) -> bool {
+        !has_glyph(&self.main, ch) && has_glyph(&self.fallback, ch)
+    }
+
+    /// Split `text` wherever the font changes.
+    pub fn runs<'a>(&'a self, size: f32, text: &'a str) -> Vec<Run<'a>> {
+        let ascent = |font: &FontArc, size: f32| {
+            font.ascent_unscaled() / font.height_unscaled().max(1.0) * size
+        };
+        let mut runs = Vec::new();
+        let mut rest = text;
+        while let Some(first) = rest.chars().next() {
+            let fallback = self.uses_fallback(first);
+            let end = rest.find(|ch| self.uses_fallback(ch) != fallback).unwrap_or(rest.len());
+            let (text, tail) = rest.split_at(end);
+            runs.push(if fallback {
+                let scaled = size * self.fallback_scale;
+                let dy = ascent(&self.main, size) - ascent(&self.fallback, scaled);
+                Run { font: &self.fallback, size: scaled, dy: dy.round() as i32, text }
+            } else {
+                Run { font: &self.main, size, dy: 0, text }
+            });
+            rest = tail;
+        }
+        runs
+    }
+}
+
+fn has_glyph(font: &impl Font, ch: char) -> bool {
+    font.glyph_id(ch).0 != 0
+}
+
+/// Characters a font must have to be usable for `lang`. Arabic letters are
+/// drawn through their presentation forms.
+fn required_chars(lang: &str) -> &'static str {
+    let l = lang.to_ascii_lowercase();
+    match l.split('-').next().unwrap_or_default() {
+        "ja" => "あア日",
+        "ko" => "가한",
+        "zh" | "ch" => "的不",
+        "th" => "กที่",
+        "ar" | "fa" => "ع\u{FEC9}\u{FECB}\u{FEFB}",
+        "he" => "אש",
+        "vi" => "ạữ",
+        "ru" | "uk" | "mn" => "Яж",
+        "el" => "Ωά",
+        _ => "Aa",
+    }
+}
+
+fn covers(font: &impl Font, lang: &str) -> bool {
+    required_chars(lang).chars().all(|ch| has_glyph(font, ch))
+}
 
 fn candidates(lang: &str) -> Vec<&'static str> {
     let l = lang.to_ascii_lowercase();
@@ -141,12 +226,12 @@ fn font_index() -> &'static HashMap<String, PathBuf> {
     })
 }
 
-fn load_candidate(name: &str, tried: &mut Vec<String>) -> Option<(FontVec, PathBuf)> {
+fn load_candidate(name: &str, lang: &str, tried: &mut Vec<String>) -> Option<(FontVec, PathBuf)> {
     for dir in font_dirs() {
         let p = dir.join(name);
         if p.is_file() {
             tried.push(p.display().to_string());
-            if let Some(font) = load_path(&p) {
+            if let Some(font) = load_path(&p).filter(|font| covers(font, lang)) {
                 return Some((font, p));
             }
         }
@@ -157,29 +242,31 @@ fn load_candidate(name: &str, tried: &mut Vec<String>) -> Option<(FontVec, PathB
         if !tried.iter().any(|item| item == &display) {
             tried.push(display);
         }
-        if let Some(font) = load_path(path) {
+        if let Some(font) = load_path(path).filter(|font| covers(font, lang)) {
             return Some((font, path.clone()));
         }
     }
     None
 }
 
-/// Load the first available font for `lang`, falling back to the bundled Noto Sans font.
-pub fn load(lang: &str) -> Result<(FontVec, PathBuf), String> {
+/// Load the first available font that has the script of `lang`, falling back to
+/// the bundled Noto Sans font where that covers it.
+pub fn load(lang: &str) -> Result<(FontSet, PathBuf), String> {
     let mut tried: Vec<String> = Vec::new();
     for name in candidates(lang) {
-        if let Some(found) = load_candidate(name, &mut tried) {
-            return Ok(found);
+        if let Some((font, path)) = load_candidate(name, lang, &mut tried) {
+            return Ok((FontSet::new(font.into())?, path));
         }
     }
-    if let Ok(font) = FontVec::try_from_vec(BUNDLED_FONT.to_vec()) {
+    let bundled = FontRef::try_from_slice(BUNDLED_FONT).map_err(|e| e.to_string())?;
+    if covers(&bundled, lang) {
         return Ok((
-            font,
+            FontSet::new(bundled.into())?,
             PathBuf::from(format!("<bundled>/{BUNDLED_FONT_NAME}")),
         ));
     }
     Err(format!(
-        "no usable font found (tried: {})",
+        "no installed font has the letters for \"{lang}\"; install a Noto Sans font for it (tried: {})",
         tried.join(", ")
     ))
 }
@@ -197,9 +284,38 @@ fn load_path(p: &Path) -> Option<FontVec> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use ab_glyph::Font;
+
+    /// Noto Sans Thai (SIL OFL 1.1) cut down to a few letters and the space.
+    pub(crate) fn thai_without_latin() -> FontSet {
+        let font = include_bytes!("../assets/test/NotoSansThai-subset.ttf");
+        FontSet::new(FontRef::try_from_slice(font).unwrap().into()).unwrap()
+    }
+
+    #[test]
+    fn only_characters_missing_from_the_script_font_use_the_fallback() {
+        let fonts = thai_without_latin();
+        let runs = fonts.runs(20.0, "กส Tokyo 12 ด");
+        let split: Vec<_> = runs.iter().map(|run| run.text).collect();
+        assert_eq!(split, ["กส ", "Tokyo", " ", "12", " ด"]);
+        for run in &runs {
+            assert!(run.text.chars().all(|ch| has_glyph(run.font, ch)), "{:?}", run.text);
+        }
+    }
+
+    #[test]
+    fn fonts_without_the_target_script_are_rejected() {
+        let bundled = FontRef::try_from_slice(BUNDLED_FONT).unwrap();
+        for lang in ["en", "tr", "vi", "ru", "id"] {
+            assert!(covers(&bundled, lang), "{lang}");
+        }
+        for lang in ["ja", "ko", "zh-CN", "zh-TW", "th", "ar"] {
+            assert!(!covers(&bundled, lang), "{lang}");
+        }
+        assert!(has_glyph(&thai_without_latin().main, 'ก'));
+        assert!(!covers(&thai_without_latin().main, "ja"));
+    }
 
     #[test]
     fn bundled_fallback_font_parses_for_all_targets() {

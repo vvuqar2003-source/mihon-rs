@@ -65,6 +65,8 @@ Direct dependencies (check the linked crates for their transitive dependencies):
 | ndarray 0.16 (via ort, translation) | MIT OR Apache-2.0 |
 | imageproc 0.25 (translation) | MIT |
 | ab_glyph 0.2 (translation) | MIT OR Apache-2.0 |
+| ar-reshaper 1.5 (translation) | MIT |
+| unicode-bidi 0.3 (translation) | MIT OR Apache-2.0 |
 
 ## Translation core, models and runtime DLLs (Windows and Linux)
 

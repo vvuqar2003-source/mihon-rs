@@ -20,7 +20,7 @@ impl Inpainter {
     ///
     /// Large images (e.g. webtoon strips) are processed tile by tile at native
     /// resolution so AOT never has to downscale the whole page to 1024px.
-    pub fn inpaint(&mut self, img: &RgbImage, mask: &[u8]) -> RgbImage {
+    pub fn inpaint(&mut self, img: &RgbImage, mask: &[u8]) -> ort::Result<RgbImage> {
         const MAX: u32 = 1024;
         const OVERLAP: u32 = 64;
         let (w, h) = img.dimensions();
@@ -56,7 +56,7 @@ impl Inpainter {
                         sub_mask[(y * rw + x) as usize] = mask[((py0 + y) * w + (px0 + x)) as usize];
                     }
                 }
-                let clean = self.inpaint_region(&sub, &sub_mask);
+                let clean = self.inpaint_region(&sub, &sub_mask)?;
                 for y in y0..y1 {
                     for x in x0..x1 {
                         if mask[(y * w + x) as usize] > 0 {
@@ -68,11 +68,11 @@ impl Inpainter {
             }
             y0 = y1;
         }
-        out
+        Ok(out)
     }
 
     /// Inpaint a single region that fits within the model's working size.
-    fn inpaint_region(&mut self, img: &RgbImage, mask: &[u8]) -> RgbImage {
+    fn inpaint_region(&mut self, img: &RgbImage, mask: &[u8]) -> ort::Result<RgbImage> {
         let (w, h) = img.dimensions();
         let max_size = 1024u32;
         let (rw, rh) = if w.max(h) > max_size {
@@ -135,34 +135,11 @@ impl Inpainter {
 
         let image_t = Array4::from_shape_vec((1, 3, pad_h, pad_w), img_data).unwrap();
         let mask_t = Array4::from_shape_vec((1, 1, pad_h, pad_w), mask_data).unwrap();
-        let (image_t, mask_t) = match (Tensor::from_array(image_t), Tensor::from_array(mask_t)) {
-            (Ok(a), Ok(b)) => (a, b),
-            (Err(e), _) | (_, Err(e)) => {
-                eprintln!("[inpaint] tensor error: {e}");
-                return img.clone();
-            }
-        };
-        let outputs = match self.session.run(ort::inputs!["image" => image_t, "mask" => mask_t]) {
-            Ok(o) => o,
-            Err(e) => {
-                eprintln!("[inpaint] run error: {e}");
-                return img.clone();
-            }
-        };
-        let out_ref = match outputs[0].downcast_ref::<TensorValueType<f32>>() {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!("[inpaint] downcast error: {e}");
-                return img.clone();
-            }
-        };
-        let out = match out_ref.try_extract_array::<f32>() {
-            Ok(a) => a,
-            Err(e) => {
-                eprintln!("[inpaint] extract error: {e}");
-                return img.clone();
-            }
-        };
+        let image_t = Tensor::from_array(image_t)?;
+        let mask_t = Tensor::from_array(mask_t)?;
+        let outputs = self.session.run(ort::inputs!["image" => image_t, "mask" => mask_t])?;
+        let out_ref = outputs[0].downcast_ref::<TensorValueType<f32>>()?;
+        let out = out_ref.try_extract_array::<f32>()?;
 
         let out_shape = out.shape();
         let out_h = out_shape[2];
@@ -183,9 +160,24 @@ impl Inpainter {
             result = image::imageops::resize(&result, rw, rh, FilterType::Triangle);
         }
         if (rw, rh) != (w, h) {
-            image::imageops::resize(&result, w, h, FilterType::Triangle)
-        } else {
-            result
+            result = image::imageops::resize(&result, w, h, FilterType::Triangle);
+        }
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_inpainting_is_an_error_not_the_original_page() {
+        let model = crate::accel::unusable_model("inpaint");
+        let mut inpainter = Inpainter::new(&model, crate::Device::Cpu).unwrap();
+        let _ = std::fs::remove_file(&model);
+        for (w, h) in [(64, 64), (64, 1100)] {
+            let mask = vec![255; (w * h) as usize];
+            assert!(inpainter.inpaint(&RgbImage::new(w, h), &mask).is_err());
         }
     }
 }
