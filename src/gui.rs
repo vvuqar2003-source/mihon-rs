@@ -482,9 +482,16 @@ fn apply_update_listing(entry: &mut LibraryManga, chapters: &[String]) {
         entry.chapter_count = total;
         return;
     }
-    if let Some(pos) = chapters.iter().position(|name| name == &seen) {
-        // Fresh listing still contains the last seen chapter: everything after it is new.
-        entry.new_chapters = chapters[pos + 1..].to_vec();
+    // Two scanlators can list a chapter under one name. Take the last match among the chapters that
+    // were already seen, so a later namesake cannot hide new chapters before it.
+    let seen_count = entry.chapter_count.saturating_sub(entry.new_chapters.len()).min(total);
+    let anchor = chapters[..seen_count]
+        .iter()
+        .rposition(|name| name == &seen)
+        .or_else(|| chapters.iter().position(|name| name == &seen));
+    if let Some(pos) = anchor {
+        // Everything after the last seen chapter and its duplicates is new.
+        entry.new_chapters = chapters[pos..].iter().skip_while(|name| **name == seen).cloned().collect();
     } else if total > entry.chapter_count {
         // Anchor vanished (source renumbered chapters) but the list grew: fall back to delta.
         let delta = total - entry.chapter_count;
@@ -499,6 +506,32 @@ fn apply_update_listing(entry: &mut LibraryManga, chapters: &[String]) {
         entry.latest_chapter_seen = latest;
     }
     entry.chapter_count = total;
+}
+
+/// Applies the results of a finished check, returning whether a listing was updated. Failures are
+/// added to `errors`, which already holds the titles skipped when the check started.
+fn apply_update_checks(
+    library: &mut HashMap<String, LibraryManga>,
+    errors: &mut Vec<String>,
+    results: Vec<UpdateCheck>,
+) -> bool {
+    let mut changed = false;
+    for check in results {
+        match check.result {
+            Ok(chapters) => {
+                if let Some(entry) = library.get_mut(&check.name) {
+                    if entry.source_id == check.source_id && entry.online_url == check.online_url {
+                        apply_update_listing(entry, &chapters);
+                        changed = true;
+                    }
+                }
+            }
+            Err(error) => {
+                errors.push(crate::trf!("{}: {error}", "{}: {error}", check.name));
+            }
+        }
+    }
+    changed
 }
 
 fn load_hidden_local() -> HashSet<String> {
@@ -3492,25 +3525,7 @@ impl ReaderApp {
                     self.updates_checking = false;
                     self.updates_done = self.updates_total;
                     self.updates_last_checked = Some(now_ms());
-                    self.updates_errors.clear();
-                    let mut changed = false;
-                    for check in results {
-                        match check.result {
-                            Ok(chapters) => {
-                                if let Some(entry) = self.online_library.get_mut(&check.name) {
-                                    if entry.source_id == check.source_id
-                                        && entry.online_url == check.online_url
-                                    {
-                                        apply_update_listing(entry, &chapters);
-                                        changed = true;
-                                    }
-                                }
-                            }
-                            Err(error) => {
-                                self.updates_errors.push(crate::trf!("{}: {error}", "{}: {error}", check.name));
-                            }
-                        }
-                    }
+                    let changed = apply_update_checks(&mut self.online_library, &mut self.updates_errors, results);
                     if changed {
                         // Keep the Library in sync even after update notices are dismissed.
                         for manga in &mut self.mangas {
@@ -15093,6 +15108,37 @@ fn click_zones(ui: &mut egui::Ui, rect: egui::Rect, reverse: bool) -> (i32, bool
     (nav, center_response.clicked())
 }
 
+/// How long a host whose covers could not get past a browser check is left alone.
+const COVER_HOST_PAUSE: std::time::Duration = std::time::Duration::from_secs(600);
+/// A failure this slow means the worker sat through a browser check rather than a plain error.
+const COVER_CHECK_TIME: std::time::Duration =
+    std::time::Duration::from_millis(if cfg!(test) { 50 } else { 12_000 });
+
+/// The Java worker answers one request at a time, so covers take turns here instead of filling
+/// its queue ahead of the pages being read, and hosts that cost it a failed browser check wait.
+fn cover_through_bridge(
+    url: &str,
+    fetch: impl FnOnce(&str) -> Result<Vec<u8>, String>,
+) -> Result<Vec<u8>, String> {
+    static PAUSED: std::sync::Mutex<Option<HashMap<String, std::time::Instant>>> =
+        std::sync::Mutex::new(None);
+    let host = url::Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_default();
+    let mut guard = PAUSED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let paused = guard.get_or_insert_with(HashMap::new);
+    let started = std::time::Instant::now();
+    if paused.get(&host).is_some_and(|until| *until > started) {
+        return Err(crate::trf!("{host} kapakları geçici olarak atlanıyor", "covers from {host} are skipped for now"));
+    }
+    let result = fetch(url);
+    if result.is_err() && started.elapsed() >= COVER_CHECK_TIME {
+        paused.insert(host, std::time::Instant::now() + COVER_HOST_PAUSE);
+    }
+    result
+}
+
 /// Resizes a cover to at most 240x360 and returns raw RGBA (decoding happens on background
 /// threads, never on the UI thread).
 /// Downloads a remote cover image. Fast direct HTTP first; when the site rejects/redirects the
@@ -15116,7 +15162,7 @@ fn fetch_remote_cover_bytes(url: &str) -> Result<Vec<u8>, String> {
         }
         Err(error) => direct_error = error,
     }
-    match apk_bridge::fetch_url(url) {
+    match cover_through_bridge(url, apk_bridge::fetch_url) {
         Ok(bytes) if !bytes.is_empty() && image::guess_format(&bytes).is_ok() => Ok(bytes),
         Ok(bytes) if bytes.is_empty() => Err(crate::trf!("boş kapak yanıtı: {url} (doğrudan: {direct_error})", "empty cover response: {url} (direct: {direct_error})")),
         Ok(bytes) => Err(crate::trf!("kapak görseli çözülemedi ({} bayt): {url} (doğrudan: {direct_error})", "could not decode cover image ({} bytes): {url} (direct: {direct_error})", bytes.len()
@@ -15248,6 +15294,7 @@ fn load_cover(key: &str) -> Result<CoverBitmap, String> {
     let image = image::load_from_memory(&bytes)
         .map_err(|e| crate::trf!("görsel çözülemedi: {e}", "could not decode image: {e}"))?;
     drop(bytes);
+    let image = strip_head(image);
     let thumbnail = if image.width() > 240 || image.height() > 360 {
         image.thumbnail(240, 360)
     } else {
@@ -15260,6 +15307,17 @@ fn load_cover(key: &str) -> Result<CoverBitmap, String> {
         }
     }
     Ok(cover_bitmap(thumbnail))
+}
+
+/// The first page of a webtoon can be many screens tall. Its head makes a sharper cover than a
+/// sliver of the whole strip.
+fn strip_head(image: image::DynamicImage) -> image::DynamicImage {
+    let (width, height) = (image.width(), image.height());
+    if height > width.saturating_mul(2) {
+        image.crop_imm(0, 0, width, width + width / 2)
+    } else {
+        image
+    }
 }
 
 fn save_thumbnail(path: &Path, thumbnail: &image::DynamicImage) -> image::ImageResult<()> {
@@ -16401,6 +16459,19 @@ mod tests {
     }
 
     #[test]
+    fn finished_update_checks_keep_the_errors_from_the_start() {
+        let mut errors = vec!["Skipped: source not installed".to_string()];
+        let failed = UpdateCheck {
+            name: "Failed".to_string(),
+            source_id: String::new(),
+            online_url: String::new(),
+            result: Err("offline".to_string()),
+        };
+        assert!(!apply_update_checks(&mut HashMap::new(), &mut errors, vec![failed]));
+        assert_eq!(errors, ["Skipped: source not installed", "Failed: offline"]);
+    }
+
+    #[test]
     fn update_listing_tracks_new_chapters_and_legacy_entries() {
         let mut entry = LibraryManga {
             source_id: "apk:test:0".to_string(),
@@ -16469,6 +16540,25 @@ mod tests {
         assert_eq!(entry.latest_chapter_seen, "Ch.5");
         assert_eq!(entry.chapter_count, 6);
 
+        // Two scanlators share the newest chapter's name: it is not new again on every check.
+        let listing = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        entry.latest_chapter_seen = "Ch.5".to_string();
+        entry.chapter_count = 6;
+        entry.new_chapters.clear();
+        let doubled = listing(&["Ch.1", "Ch.2", "Ch.3", "Ch.4", "Ch.5", "Ch.5"]);
+        apply_update_listing(&mut entry, &doubled);
+        apply_update_listing(&mut entry, &doubled);
+        assert!(entry.new_chapters.is_empty());
+        // A second upload of the last seen chapter does not hide the chapter after it.
+        apply_update_listing(&mut entry, &listing(&["Ch.1", "Ch.2", "Ch.3", "Ch.4", "Ch.5", "Ch.5", "Ch.5", "Ch.6"]));
+        assert_eq!(entry.new_chapters, vec!["Ch.6"]);
+        // A new chapter reusing the last seen name does not hide the ones before it.
+        entry.latest_chapter_seen = "Extra".to_string();
+        entry.chapter_count = 3;
+        entry.new_chapters.clear();
+        apply_update_listing(&mut entry, &listing(&["Extra", "Ch.1", "Extra", "Ch.2", "Extra"]));
+        assert_eq!(entry.new_chapters, vec!["Ch.2", "Extra"]);
+
         let raw: Vec<script::ScriptChapter> = ["Bölüm 10", "Bölüm 2", "Bölüm 3"]
             .iter()
             .map(|name| script::ScriptChapter {
@@ -16483,6 +16573,32 @@ mod tests {
             ordered_chapter_names("Test Manga", &raw),
             vec!["Bölüm 2", "Bölüm 3", "Bölüm 10"]
         );
+    }
+
+    #[test]
+    fn covers_leave_a_host_alone_after_a_failed_browser_check() {
+        let slow_failure = |_: &str| {
+            thread::sleep(COVER_CHECK_TIME);
+            Err("challenge".to_string())
+        };
+        let ok = |_: &str| Ok(vec![1]);
+        let quick_failure = |_: &str| Err("404".to_string());
+        assert!(cover_through_bridge("https://plain.test/a.jpg", quick_failure).is_err());
+        assert!(cover_through_bridge("https://plain.test/b.jpg", ok).is_ok());
+        assert!(cover_through_bridge("https://guarded.test/a.jpg", slow_failure).is_err());
+        assert!(cover_through_bridge("https://guarded.test/b.jpg", ok).is_err());
+        assert!(cover_through_bridge("https://plain.test/c.jpg", ok).is_ok());
+    }
+
+    #[test]
+    fn covers_of_long_strips_keep_full_width_from_the_top() {
+        let mut strip = image::RgbImage::new(100, 2000);
+        strip.put_pixel(99, 0, image::Rgb([255, 0, 0]));
+        let cover = strip_head(strip.into());
+        assert_eq!((cover.width(), cover.height()), (100, 150));
+        assert_eq!(cover.to_rgb8().get_pixel(99, 0).0, [255, 0, 0]);
+        let normal = strip_head(image::RgbImage::new(100, 160).into());
+        assert_eq!((normal.width(), normal.height()), (100, 160));
     }
 
     #[test]

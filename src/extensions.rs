@@ -3,10 +3,12 @@
 //! `NetworkLegacyExtensionRepo.kt` and the persistence parts of `ExtensionStoreRepositoryImpl.kt`.
 //! Adapted from @@UPSTREAM_MIKEYOMI_URL@@ (Apache-2.0).
 
+use crate::saved_file;
 use serde_json::Value;
 use std::fs;
-use std::io::Read;
-use std::path::PathBuf;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_REPO_URL: &str =
@@ -113,10 +115,6 @@ pub fn extensions_dir() -> PathBuf {
 
 fn repos_file() -> PathBuf {
     config_dir().join("repos.tsv")
-}
-
-fn installed_file() -> PathBuf {
-    config_dir().join("installed.tsv")
 }
 
 fn clean_field(value: &str) -> String {
@@ -584,38 +582,30 @@ pub fn fetch_v2_extensions_from_index(
 }
 
 pub fn load_repos() -> Vec<ExtensionStore> {
-    let Ok(text) = fs::read_to_string(repos_file()) else {
-        return Vec::new();
-    };
-    text.lines()
-        .filter(|line| !line.trim().is_empty())
-        .filter_map(|line| {
-            let parts: Vec<&str> = line.split('\t').collect();
-            if parts.len() < 9 || parts[0].is_empty() {
-                return None;
-            }
-            let opt = |index: usize| {
-                let value = parts.get(index).copied().unwrap_or("");
-                (!value.is_empty()).then(|| value.to_string())
-            };
-            Some(ExtensionStore {
-                index_url: parts[0].to_string(),
-                name: parts[1].to_string(),
-                badge_label: parts[2].to_string(),
-                signing_key: parts[3].to_string(),
-                contact_website: parts[4].to_string(),
-                contact_discord: opt(5),
-                is_legacy: parts[6] == "1",
-                extension_list_url: opt(7),
-                icon_url: opt(8),
-            })
+    saved_file::read_lines(&repos_file(), |line| {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() < 9 || parts[0].is_empty() {
+            return None;
+        }
+        let opt = |index: usize| {
+            let value = parts.get(index).copied().unwrap_or("");
+            (!value.is_empty()).then(|| value.to_string())
+        };
+        Some(ExtensionStore {
+            index_url: parts[0].to_string(),
+            name: parts[1].to_string(),
+            badge_label: parts[2].to_string(),
+            signing_key: parts[3].to_string(),
+            contact_website: parts[4].to_string(),
+            contact_discord: opt(5),
+            is_legacy: parts[6] == "1",
+            extension_list_url: opt(7),
+            icon_url: opt(8),
         })
-        .collect()
+    })
 }
 
 pub fn save_repos(repos: &[ExtensionStore]) -> Result<(), String> {
-    let dir = config_dir();
-    fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let mut out = String::new();
     for repo in repos {
         out.push_str(&format!(
@@ -631,36 +621,32 @@ pub fn save_repos(repos: &[ExtensionStore]) -> Result<(), String> {
             clean_field(repo.icon_url.as_deref().unwrap_or("")),
         ));
     }
-    fs::write(repos_file(), out).map_err(|e| format!("cannot save repositories: {e}"))
+    saved_file::replace(&repos_file(), out).map_err(|e| format!("cannot save repositories: {e}"))
 }
 
 pub fn load_installed() -> Vec<InstalledExtension> {
-    let Ok(text) = fs::read_to_string(installed_file()) else {
-        return Vec::new();
-    };
-    let dir = extensions_dir();
-    text.lines()
-        .filter(|line| !line.trim().is_empty())
-        .filter_map(|line| {
-            let parts: Vec<&str> = line.split('\t').collect();
-            if parts.len() < 6 || parts[0].is_empty() {
-                return None;
-            }
-            Some(InstalledExtension {
-                pkg_name: parts[0].to_string(),
-                version_code: parts[1].parse().unwrap_or(0),
-                version_name: parts[2].to_string(),
-                name: parts[3].to_string(),
-                apk_path: dir.join(parts[4]),
-                installed_at: parts[5].parse().unwrap_or(0),
-            })
-        })
-        .collect()
+    load_installed_in(&config_dir())
 }
 
-fn save_installed(installed: &[InstalledExtension]) -> Result<(), String> {
-    let dir = config_dir();
-    fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+fn load_installed_in(config: &Path) -> Vec<InstalledExtension> {
+    let dir = config.join("extensions");
+    saved_file::read_lines(&config.join("installed.tsv"), |line| {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() < 6 || parts[0].is_empty() {
+            return None;
+        }
+        Some(InstalledExtension {
+            pkg_name: parts[0].to_string(),
+            version_code: parts[1].parse().unwrap_or(0),
+            version_name: parts[2].to_string(),
+            name: parts[3].to_string(),
+            apk_path: dir.join(parts[4]),
+            installed_at: parts[5].parse().unwrap_or(0),
+        })
+    })
+}
+
+fn save_installed(config: &Path, installed: &[InstalledExtension]) -> Result<(), String> {
     let mut out = String::new();
     for entry in installed {
         let file_name = entry
@@ -678,7 +664,8 @@ fn save_installed(installed: &[InstalledExtension]) -> Result<(), String> {
             entry.installed_at,
         ));
     }
-    fs::write(installed_file(), out).map_err(|e| format!("cannot save installed extensions: {e}"))
+    saved_file::replace(&config.join("installed.tsv"), out)
+        .map_err(|e| format!("cannot save installed extensions: {e}"))
 }
 
 fn safe_file_stem(pkg_name: &str) -> String {
@@ -724,19 +711,52 @@ pub fn install_extension(extension: &AvailableExtension) -> Result<InstalledExte
         }
         _ => None,
     };
-    let dir = extensions_dir();
-    fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    record_install(&config_dir(), extension, &bytes, jar_bytes.as_deref())
+}
+
+/// Installs run in parallel; the list and its files change together, one extension at a time.
+static INSTALL_LOCK: Mutex<()> = Mutex::new(());
+
+/// Stores the downloaded files of an extension under `config` and lists it as installed.
+fn record_install(
+    config: &Path,
+    extension: &AvailableExtension,
+    apk: &[u8],
+    jar: Option<&[u8]>,
+) -> Result<InstalledExtension, String> {
+    let _guard = INSTALL_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut installed = load_installed_in(config);
+    let dir = config.join("extensions");
     let stem = safe_file_stem(&extension.pkg_name);
     let apk_path = dir.join(format!("{stem}.apk"));
-    fs::write(&apk_path, &bytes)
-        .map_err(|e| format!("cannot write {}: {e}", apk_path.display()))?;
-    if let Some(jar) = jar_bytes {
-        let jar_path = dir.join(format!("{stem}.jar"));
-        fs::write(&jar_path, &jar)
-            .map_err(|e| format!("cannot write {}: {e}", jar_path.display()))?;
+    let jar_path = dir.join(format!("{stem}.jar"));
+    match jar {
+        Some(jar) => change_jar(|| saved_file::replace(&jar_path, jar))
+            .map_err(|e| format!("cannot write {e}"))?,
+        // Without a new jar the old one would keep running under the new version's number.
+        None if jar_path.is_file() => {
+            match installed.iter().find(|entry| entry.pkg_name == extension.pkg_name) {
+                Some(entry) if entry.version_code != extension.version_code => {
+                    return Err(crate::trf!(
+                        "{} {} için çalıştırılabilir dosya yok, {} sürümü korundu",
+                        "{} {} has no runnable file, so version {} was kept",
+                        extension.name,
+                        extension.version_name,
+                        entry.version_name
+                    ))
+                }
+                Some(_) => {}
+                None => {
+                    // Fails when the list could not be read, so its jars are not taken for leftovers.
+                    save_installed(config, &installed)?;
+                    remove_jar(&jar_path)?;
+                }
+            }
+        }
+        None => {}
     }
+    saved_file::replace(&apk_path, apk).map_err(|e| format!("cannot write {e}"))?;
 
-    let mut installed = load_installed();
     installed.retain(|entry| entry.pkg_name != extension.pkg_name);
     let entry = InstalledExtension {
         pkg_name: extension.pkg_name.clone(),
@@ -747,18 +767,36 @@ pub fn install_extension(extension: &AvailableExtension) -> Result<InstalledExte
         installed_at: now_ms(),
     };
     installed.push(entry.clone());
-    save_installed(&installed)?;
+    save_installed(config, &installed)?;
     Ok(entry)
 }
 
+/// Windows refuses to replace or delete a jar while the Java worker has it open.
+fn change_jar(change: impl Fn() -> io::Result<()>) -> io::Result<()> {
+    match change() {
+        Err(_) if cfg!(windows) => crate::apk_bridge::with_worker_stopped(change),
+        result => result,
+    }
+}
+
+fn remove_jar(path: &Path) -> Result<(), String> {
+    change_jar(|| match fs::remove_file(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    })
+    .map_err(|e| format!("cannot remove {}: {e}", path.display()))
+}
+
 pub fn uninstall_extension(pkg_name: &str) -> Result<(), String> {
-    let mut installed = load_installed();
+    let config = config_dir();
+    let _guard = INSTALL_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut installed = load_installed_in(&config);
     if let Some(entry) = installed.iter().find(|e| e.pkg_name == pkg_name) {
+        remove_jar(&installed_jar_path(entry))?;
         let _ = fs::remove_file(&entry.apk_path);
-        let _ = fs::remove_file(installed_jar_path(entry));
     }
     installed.retain(|entry| entry.pkg_name != pkg_name);
-    save_installed(&installed)
+    save_installed(&config, &installed)
 }
 
 /// Path of the runnable JVM jar (`<pkg>.jar`) that the bridge executes for an installed extension.
@@ -957,13 +995,10 @@ mod tests {
         assert_eq!(safe_file_stem("../evil/pkg"), ".._evil_pkg");
     }
 
-    #[test]
-    fn picks_newest_extension_across_stores() {
-        let store_a = synthetic_legacy_store("https://a.example/repo.json");
-        let store_b = synthetic_legacy_store("https://b.example/repo.json");
-        let make = |name: &str, code: i64| AvailableExtension {
+    fn available(pkg: &str, name: &str, code: i64) -> AvailableExtension {
+        AvailableExtension {
             name: name.to_string(),
-            pkg_name: "pkg.one".to_string(),
+            pkg_name: pkg.to_string(),
             apk_url: String::new(),
             jar_url: None,
             icon_url: None,
@@ -974,7 +1009,69 @@ mod tests {
             content_warning: ContentWarning::Safe,
             sources: Vec::new(),
             store_name: String::new(),
-        };
+        }
+    }
+
+    #[test]
+    fn parallel_installs_are_all_listed() {
+        let dir = std::env::temp_dir().join(format!("mihon-installs-{}", std::process::id()));
+        std::thread::scope(|scope| {
+            for index in 0..24 {
+                let dir = &dir;
+                scope.spawn(move || {
+                    let extension = available(&format!("pkg.n{index}"), "One", 1);
+                    record_install(dir, &extension, b"PK apk", Some(b"PK jar")).unwrap();
+                });
+            }
+        });
+        assert_eq!(load_installed_in(&dir).len(), 24);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn updates_never_run_an_old_jar_as_the_new_version() {
+        let dir = std::env::temp_dir().join(format!("mihon-update-{}", std::process::id()));
+        let jar = dir.join("extensions").join("pkg.one.jar");
+        record_install(&dir, &available("pkg.one", "One", 1), b"apk 1", Some(b"jar 1")).unwrap();
+        // The Java worker may still be reading the jar that an update replaces.
+        #[cfg(unix)]
+        let mut open = fs::File::open(&jar).unwrap();
+        record_install(&dir, &available("pkg.one", "One", 2), b"apk 2", Some(b"jar 2")).unwrap();
+        #[cfg(unix)]
+        {
+            let mut text = String::new();
+            open.read_to_string(&mut text).unwrap();
+            assert_eq!(text, "jar 1");
+        }
+        assert_eq!(fs::read(&jar).unwrap(), b"jar 2");
+
+        assert!(record_install(&dir, &available("pkg.one", "One", 3), b"apk 3", None).is_err());
+        assert_eq!(load_installed_in(&dir)[0].version_code, 2);
+        assert_eq!(fs::read(&jar).unwrap(), b"jar 2");
+        assert_eq!(fs::read(dir.join("extensions").join("pkg.one.apk")).unwrap(), b"apk 2");
+
+        // With the list unreadable, nothing counts as left behind.
+        let list = dir.join("installed.tsv");
+        fs::rename(&list, dir.join("list")).unwrap();
+        fs::create_dir(&list).unwrap();
+        assert!(record_install(&dir, &available("pkg.one", "One", 3), b"apk 3", None).is_err());
+        assert!(jar.exists());
+        fs::remove_dir(&list).unwrap();
+        fs::rename(dir.join("list"), &list).unwrap();
+        assert_eq!(load_installed_in(&dir).len(), 1);
+
+        // A jar left behind by an extension that is no longer installed is not picked up either.
+        save_installed(&dir, &[]).unwrap();
+        record_install(&dir, &available("pkg.one", "One", 3), b"apk 3", None).unwrap();
+        assert!(!jar.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn picks_newest_extension_across_stores() {
+        let store_a = synthetic_legacy_store("https://a.example/repo.json");
+        let store_b = synthetic_legacy_store("https://b.example/repo.json");
+        let make = |name: &str, code: i64| available("pkg.one", name, code);
         let catalogs = vec![
             (store_a, vec![make("old", 1)]),
             (store_b.clone(), vec![make("new", 2)]),

@@ -1110,6 +1110,17 @@ pub fn paint_badge(
 
 /// Paints a manga cover (real image when available, otherwise a colorful Mikeyomi-style placeholder).
 /// Real covers are drawn with rounded corners, a soft drop shadow and a hairline edge highlight.
+/// Part of an image that fills `area` without distorting it.
+pub fn cover_crop(image: egui::Vec2, area: egui::Vec2) -> Rect {
+    let scale = (area.x / image.x).max(area.y / image.y);
+    let visible = area / (image * scale);
+    // Portrait covers usually put the face above the midpoint and lettering at the foot.
+    Rect::from_min_size(
+        egui::pos2((1. - visible.x) * 0.5, (1. - visible.y) * 0.38),
+        visible,
+    )
+}
+
 pub fn paint_cover(
     ui: &Ui,
     pal: &Palette,
@@ -1138,6 +1149,7 @@ pub fn paint_cover(
     painter.rect_filled(rect, Rounding::same(radius), backdrop);
     if let Some(texture) = texture {
         egui::Image::new(texture)
+            .uv(cover_crop(texture.size_vec2(), rect.size()))
             .rounding(Rounding::same(radius))
             .fit_to_exact_size(rect.size())
             .paint_at(ui, rect);

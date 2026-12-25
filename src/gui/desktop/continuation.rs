@@ -407,16 +407,6 @@ impl ReaderApp {
     }
 }
 
-fn cover_crop(image: egui::Vec2, area: egui::Vec2) -> Rect {
-    let scale = (area.x / image.x).max(area.y / image.y);
-    let visible = area / (image * scale);
-    // Portrait covers usually put the face above the midpoint and lettering at the foot.
-    Rect::from_min_size(
-        pos2((1. - visible.x) * 0.5, (1. - visible.y) * 0.38),
-        visible,
-    )
-}
-
 fn backdrop(
     ui: &Ui,
     p: &Palette,
@@ -432,7 +422,7 @@ fn backdrop(
     let art = Rect::from_min_size(r.min, vec2(width, r.height()));
     if let Some(tex) = cover {
         egui::Image::new(tex)
-            .uv(cover_crop(tex.size_vec2(), art.size()))
+            .uv(ui_theme::cover_crop(tex.size_vec2(), art.size()))
             .rounding(egui::Rounding {
                 nw: 12.,
                 sw: 12.,
@@ -552,7 +542,7 @@ mod tests {
     fn portrait_and_landscape_fill_without_stretching_or_sampling_outside_the_cover() {
         for image in [vec2(140., 200.), vec2(750., 190.)] {
             let area = vec2(320., 204.);
-            let uv = cover_crop(image, area);
+            let uv = ui_theme::cover_crop(image, area);
             let cropped = uv.size() * image;
             assert!(Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)).contains_rect(uv));
             assert!((cropped.x / cropped.y - area.x / area.y).abs() < 0.001);

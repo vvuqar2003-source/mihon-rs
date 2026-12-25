@@ -508,6 +508,14 @@ fn bridge_call(cmd: &str, params: Value) -> Result<Value, String> {
     Err(last_error)
 }
 
+/// Runs `change` while no Java worker holds extension jars open, after any running request. The next
+/// request starts a new worker.
+pub(crate) fn with_worker_stopped<T>(change: impl FnOnce() -> T) -> T {
+    let mut slot = worker_slot().lock().unwrap_or_else(|e| e.into_inner());
+    *slot = None;
+    change()
+}
+
 /// Asks the Java worker for a full GC so the serial GC releases unused heap back to the OS.
 fn trim_worker_heap() {
     let _ = bridge_call("gc", json!({}));
