@@ -21,7 +21,7 @@ url = "2"
 
 # Windows uses the OS TLS stack (SChannel); Linux uses rustls so no system OpenSSL is required.
 [target.'cfg(windows)'.dependencies]
-ureq = { version = "2", default-features = false, features = ["native-tls", "gzip"] }
+ureq = { version = "2", default-features = false, features = ["native-tls", "tls", "gzip"] }
 comic-translate-core = { path = "translate-core", default-features = false, features = ["dml"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

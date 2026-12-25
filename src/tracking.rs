@@ -303,10 +303,18 @@ impl TrackingStore {
 }
 
 fn http_agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
+    let builder = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
-        .timeout(Duration::from_secs(25))
-        .build()
+        .timeout(Duration::from_secs(25));
+    // On Windows ureq's default TLS engine is only configured when the `tls` feature is on.
+    // We enable both features and prefer the OS certificate store via native-tls here; if it
+    // fails to initialise, the builder keeps rustls as a working fallback.
+    #[cfg(windows)]
+    let builder = match ureq::native_tls::TlsConnector::new() {
+        Ok(tls) => builder.tls_connector(std::sync::Arc::new(tls)),
+        Err(_) => builder,
+    };
+    builder.build()
 }
 
 fn http_error(error: ureq::Error) -> String {

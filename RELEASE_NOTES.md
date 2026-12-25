@@ -45,10 +45,17 @@
     (authorization code exchanged automatically for access and refresh tokens), verifies the
     account and connects it. MyAnimeList refresh tokens are stored locally and used to renew
     sessions automatically before they expire. Manual token pasting still works as a fallback.
+- **Fixed Windows HTTPS/TLS (`Unknown Scheme: cannot make HTTPS request because no TLS backend is
+  configured`):** the Windows build now enables ureq's rustls backend alongside native-tls and
+  explicitly configures the OS certificate store for tracking requests. AniList/MyAnimeList login,
+  search, token exchange/refresh and sync now work over HTTPS on Windows; the same feature also
+  restores HTTPS for embedded translation requests on Windows.
 - **Verification:** `cargo test --locked` — 108 passed (including `.tachibk` roundtrip, OAuth PKCE
   URL/token parsing and local OAuth callback listener tests). A real Tachimanga `.tachibk` sample
   (13 library manga, 1,793 chapter progress entries, 6 sources) was imported end-to-end and
-  exported back through the new `.tachibk` writer and reader.
+  exported back through the new `.tachibk` writer and reader. AniList and MyAnimeList HTTPS
+  endpoints were checked against invalid tokens (they now return API auth errors instead of a
+  missing TLS backend error).
 
 ### Previous v0.3.2 highlights included in this release
 
@@ -138,10 +145,17 @@
     akışını çalıştırır (yetkilendirme kodu otomatik olarak erişim ve yenileme anahtarlarıyla
     değiştirilir), hesabı doğrular ve bağlar. MyAnimeList yenileme anahtarları yerel olarak
     saklanır ve süresi dolmadan oturumu otomatik yeniler. Elle token yapıştırma yedeği korunur.
+- **Windows HTTPS/TLS hatası düzeltildi (`Unknown Scheme: cannot make HTTPS request because no TLS
+  backend is configured`):** Windows derlemesi artık native-tls yanında ureq'nun rustls arka ucunu
+  da etkinleştiriyor ve takip isteklerinde işletim sistemi sertifika deposunu açıkça kullanıyor.
+  AniList/MyAnimeList giriş, arama, token değişimi/yenileme ve eşitleme Windows'ta HTTPS üzerinden
+  çalışıyor; aynı özellik Windows'ta gömülü çeviri isteklerinin HTTPS bağlantısını da düzeltiyor.
 - **Doğrulama:** `cargo test --locked` — 108 test geçti (`.tachibk` gidiş-dönüş, OAuth PKCE
   adres/token ayrıştırma ve yerel OAuth geri dönüş dinleyicisi testleri dahil). Gerçek bir
   Tachimanga `.tachibk` örneği (13 kitaplık mangası, 1.793 bölüm ilerlemesi, 6 kaynak) uçtan uca
-  içe aktarıldı ve yeni `.tachibk` yazıcısı/okuyucusuyla geri dışa aktarıldı.
+  içe aktarıldı ve yeni `.tachibk` yazıcısı/okuyucusuyla geri dışa aktarıldı. AniList ve
+  MyAnimeList HTTPS uç noktaları geçersiz token ile denendi; eksik TLS hatası yerine API kimlik
+  doğrulama hatası döndürdüler.
 
 ### Bu sürüme dahil önceki v0.3.2 yenilikleri
 
