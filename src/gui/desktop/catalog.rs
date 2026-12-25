@@ -115,6 +115,7 @@ impl ReaderApp {
                     next = Some(v)
                 }
             }
+            self.webview_button(ui, ctx, p, true);
             refresh = self.grid_controls(ui, p);
             if refresh {
                 next = Some(self.browse_view)

@@ -263,6 +263,9 @@ impl ReaderApp {
                             crate::i18n::t("İndirilenler"),
                             tr("Kısayollar", "Shortcuts"),
                             tr("Dosyalar", "Files"),
+                            tr("Çerezler", "Cookies"),
+                            tr("Takip", "Tracking"),
+                            tr("Yedekleme", "Backup"),
                         ]
                         .into_iter()
                         .enumerate()
@@ -343,6 +346,18 @@ impl ReaderApp {
                                     self.folder_controls(ui, p);
                                 }
                                 3 => self.shortcuts(ui, p, &mut draft),
+                                4 => self.local_files(ui, p),
+                                5 => self.webview_settings(ui, ctx, p),
+                                6 => {
+                                    section(ui, p, tr("Takip", "Tracking"));
+                                    ui.add_space(8.);
+                                    self.tracking_settings(ui, ctx, p);
+                                }
+                                7 => {
+                                    section(ui, p, tr("Yedekleme", "Backup"));
+                                    ui.add_space(8.);
+                                    self.backup_settings(ui, ctx, p);
+                                }
                                 _ => self.local_files(ui, p),
                             }
                             ui.add_space(20.);

@@ -38,7 +38,8 @@ public class CloudflareInterceptor implements Interceptor {
     public Response intercept(Chain chain) throws IOException {
         Request request = chain.request();
         Response response = chain.proceed(request);
-        if (Boolean.TRUE.equals(RETRYING.get()) || !isChallenge(response)) {
+        if (Boolean.TRUE.equals(RETRYING.get()) || !isChallenge(response)
+                || mikeyomibridge.WebViewSession.forUrl(request.url()) != null) {
             return response;
         }
         String url = request.url().toString();

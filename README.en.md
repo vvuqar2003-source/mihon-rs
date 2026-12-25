@@ -32,6 +32,19 @@ app, written in Rust with egui/eframe.
 - **Page jump:** click the page counter in the reader top bar to open a page picker with slider,
   numeric input, First/Last and Go buttons. Works in paged and Webtoon modes (Webtoon loads missing
   pages up to the target and scrolls there).
+- **Distraction-free reader:** center tap or **H** hides and restores the top and bottom reader bars in
+  paged and Webtoon modes; bars reset when the reader is reopened.
+- **Backup & restore:** **Settings → Backup** creates a portable JSON backup and restores it with
+  confirmation. Settings, library entries, reading progress/history, local sources, repositories and
+  tracking links are included; downloads, extensions and translation caches are excluded.
+- **AniList & MyAnimeList tracking:** connect with an access token in **Settings → Tracking** (or in the
+  **Track** dialog on a manga detail page), search and link manga, edit status/chapters/score, sync on
+  demand, and automatically sync progress when a chapter is completed. Tokens stay in the local data
+  folder.
+- **Open in WebView for failing APK sources:** the globe button and **Open in WebView** retry action open
+  the source in a standalone Chromium/Edge/Chrome window. Closing it after signing in or solving a
+  challenge syncs cookies and User-Agent and reloads the source; **Settings → Cookies** clears one
+  source or all WebView sessions/profiles.
 - **On-device translation (Windows and Linux, downloaded chapters only):** OCR + translation +
   inpainting with the embedded `comic-translate-core` crate and bundled ONNX models; no separate
   translation app. Works on Windows (DirectML GPU with CPU fallback) and Linux (CPU ONNX Runtime);
@@ -113,8 +126,9 @@ User data is stored in `%LOCALAPPDATA%\mikeyomi` on Windows and in `~/.local/sha
 `$XDG_DATA_HOME/mikeyomi`) on Linux: settings, library records, progress, icons and cached
 thumbnails. Downloaded chapters are stored in the active downloads folder (Windows default
 `%LOCALAPPDATA%\mikeyomi\downloads`, Linux default `~/.local/share/mikeyomi/downloads`; changeable in
-Settings → Downloads). Translation caches live under `<data folder>/translations/v1/`. Delete the user
-data folder to reset the app. Never publish this folder.
+Settings → Downloads). Translation caches live under `<data folder>/translations/v1/`. Tracking
+tokens (`tracking.json`), backups in the chosen folder, and WebView sessions/profiles (`webview/`)
+also stay local. Delete the user data folder to reset the app. Never publish this folder.
 
 ## Build from source
 
@@ -146,7 +160,7 @@ Tests:
 Release packaging (creates ZIP + SHA-256 in `dist/`):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\package_release.ps1 -Version 0.3.1
+powershell -ExecutionPolicy Bypass -File .\package_release.ps1 -Version 0.3.2
 ```
 
 ## Documentation

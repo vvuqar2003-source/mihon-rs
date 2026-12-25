@@ -456,7 +456,9 @@ impl ReaderApp {
             .filter(|e| progress_is_completed(e))
             .count();
         let start = reading_start(&progress);
+        let tracked = self.tracking.links.get(&manga.name).cloned();
         let mut actions = DetailActions::default();
+        let mut track_clicked = false;
         let mut back = false;
         let mut retry = false;
         let rect = ui.available_rect_before_wrap();
@@ -486,6 +488,22 @@ impl ReaderApp {
                 {
                     self.batch_dialog = Some(idx);
                     self.batch_confirm = None;
+                }
+                let (track_label, track_icon, track_kind) = if let Some(link) = &tracked {
+                    (
+                        crate::trf!("Takip: {}", "Tracking: {}", link.service.label()),
+                        Icon::BookmarkFilled,
+                        ButtonKind::Tonal,
+                    )
+                } else {
+                    (
+                        tr("Takip et", "Track").to_owned(),
+                        Icon::Bookmark,
+                        ButtonKind::Outlined,
+                    )
+                };
+                if m3_button(ui, &p, track_kind, &track_label, Some(track_icon), true).clicked() {
+                    track_clicked = true;
                 }
                 if !downloads.is_empty() {
                     actions.delete_all = m3_button(
@@ -649,6 +667,9 @@ impl ReaderApp {
             self.ensure_online_chapters(ctx, idx);
         }
         self.finish_details(ctx, idx, actions);
+        if track_clicked {
+            self.open_tracking_dialog(idx);
+        }
     }
 }
 

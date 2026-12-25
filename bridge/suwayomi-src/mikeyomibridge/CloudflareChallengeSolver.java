@@ -100,6 +100,18 @@ public final class CloudflareChallengeSolver {
         }
     }
 
+    static void interactive(String url, String domain, Path profile, JsonArray seed, Path file)
+            throws Exception {
+        Solver solver = new Solver(url);
+        solver.profileDir = Files.createDirectories(profile).toFile();
+        try {
+            solver.launch();
+            solver.sync(domain, seed, file);
+        } finally {
+            solver.close();
+        }
+    }
+
     private static final class Solver {
         private final String url;
         private final String origin;
@@ -107,6 +119,7 @@ public final class CloudflareChallengeSolver {
         private Process process;
         private File profileDir;
         private volatile boolean closed;
+        private boolean interactive;
         private HttpClient http;
         private volatile WebSocket ws;
         private volatile String socketError;
@@ -261,6 +274,111 @@ public final class CloudflareChallengeSolver {
             }
         }
 
+        // Start the profile without a window. Chromium forwards the second invocation
+        // to the running profile, so even the first app navigation sees the seeded cookies.
+        private void sync(String domain, JsonArray seed, Path file) throws Exception {
+            String agent = stringField(call("Browser.getVersion", "{}", 4000), "userAgent");
+            if (agent == null || agent.isBlank()) throw new IOException("Missing browser User-Agent");
+            if (!seed.isEmpty()) {
+                call("Storage.setCookies", "{\"cookies\":" + seed + "}", 4000);
+            }
+            new ProcessBuilder(findBrowser(), "--user-data-dir=" + profileDir.getAbsolutePath(),
+                    "--app=" + url).redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            String target = null;
+            long deadline = System.currentTimeMillis() + 15000;
+            while (target == null && System.currentTimeMillis() < deadline) {
+                JsonArray targets = (JsonArray) call("Target.getTargets", "{}", 4000).get("targetInfos");
+                for (JsonElement element : targets) {
+                    JsonObject info = (JsonObject) element;
+                    String pageUrl = stringField(info, "url");
+                    if ("page".equals(stringField(info, "type"))
+                            && pageUrl != null && (pageUrl.startsWith("http://") || pageUrl.startsWith("https://"))) {
+                        target = stringField(info, "targetId");
+                        break;
+                    }
+                }
+                if (target == null) Thread.sleep(100);
+            }
+            if (target == null) throw new IOException("Missing browser app window");
+            JsonArray snapshot = null;
+            while (process.isAlive() && socketError == null) {
+                try {
+                    JsonArray pages = (JsonArray) call("Target.getTargets", "{}", 4000).get("targetInfos");
+                    boolean open = false;
+                    for (JsonElement element : pages) {
+                        if (target.equals(stringField((JsonObject) element, "targetId"))) {
+                            open = true;
+                            break;
+                        }
+                    }
+                    if (!open) break;
+                    snapshot = capture(domain);
+                } catch (Exception error) {
+                    if (process.isAlive() && socketError == null) throw error;
+                    break;
+                }
+                Thread.sleep(200);
+            }
+            try {
+                // Chromium can discard session cookies before the browser socket closes.
+                // Merge the final read with session cookies from the last open window.
+                JsonArray last = capture(domain);
+                if (snapshot == null) {
+                    snapshot = last;
+                } else {
+                    List<JsonElement> merged = new ArrayList<>(last);
+                    for (JsonElement item : snapshot) {
+                        JsonObject cookie = (JsonObject) item;
+                        if (!cookie.containsKey("expires") && last.stream().noneMatch(other ->
+                                sameCookie(cookie, (JsonObject) other))) {
+                            merged.add(cookie);
+                        }
+                    }
+                    snapshot = new JsonArray(merged);
+                }
+            } catch (Exception error) {
+                // Chromium usually closes the browser socket with the last window.
+                if (snapshot == null) throw error;
+                System.err.println("[webview] Using last CDP snapshot after browser exit");
+            }
+            long httpOnly = snapshot.stream().filter(item -> booleanField((JsonObject) item, "httpOnly")).count();
+            System.err.println("[webview] Captured " + snapshot.size() + " cookies via CDP (" + httpOnly + " HttpOnly)");
+            WebViewSession.save(file, domain, agent, snapshot);
+            if (process.isAlive() && socketError == null) {
+                try {
+                    call("Browser.close", "{}", 2000);
+                } catch (Exception ignored) {
+                    // The browser can disconnect before acknowledging Browser.close.
+                }
+            }
+            process.waitFor(5, TimeUnit.SECONDS);
+        }
+
+        private boolean sameCookie(JsonObject a, JsonObject b) {
+            return a.get("name").equals(b.get("name")) && a.get("path").equals(b.get("path"))
+                    && a.get("domain").equals(b.get("domain"));
+        }
+
+        private JsonArray capture(String domain) throws Exception {
+            JsonArray all = (JsonArray) call("Storage.getCookies", "{}", 4000).get("cookies");
+            List<JsonElement> selected = new ArrayList<>();
+            for (JsonElement item : all) {
+                JsonObject cookie = (JsonObject) item;
+                String host = stringField(cookie, "domain");
+                if (host.startsWith(".")) host = host.substring(1);
+                if (!WebViewSession.belongsTo(domain, host)) continue;
+                // CookieParam accepts these fields. Session cookies must omit expires when seeded.
+                Map<String, JsonElement> fields = new java.util.LinkedHashMap<>();
+                for (String key : List.of("name", "value", "domain", "path", "secure", "httpOnly", "sameSite")) {
+                    if (cookie.containsKey(key)) fields.put(key, cookie.get(key));
+                }
+                if (doubleField(cookie, "expires") > 0) fields.put("expires", cookie.get("expires"));
+                selected.add(new JsonObject(fields));
+            }
+            return new JsonArray(selected);
+        }
+
         private List<CookieData> readCookies() {
             List<CookieData> out = new ArrayList<>();
             try {
@@ -314,8 +432,9 @@ public final class CloudflareChallengeSolver {
             if (browser == null) {
                 throw new IOException("no Chromium-based browser found");
             }
-            System.err.println("[cloudflare] launching hidden browser: " + browser);
-            profileDir = Files.createTempDirectory("mikeyomi-cf-browser-").toFile();
+            interactive = profileDir != null;
+            System.err.println("[browser] Launching " + (interactive ? "interactive" : "hidden") + " browser: " + browser);
+            if (!interactive) profileDir = Files.createTempDirectory("mikeyomi-cf-browser-").toFile();
             int debugPort;
             try (java.net.ServerSocket probe = new java.net.ServerSocket(0)) {
                 debugPort = probe.getLocalPort();
@@ -332,23 +451,29 @@ public final class CloudflareChallengeSolver {
             command.add("--disable-backgrounding-occluded-windows");
             command.add("--disable-renderer-backgrounding");
             command.add("--disable-features=CalculateNativeWinOcclusion");
-        command.add("--disable-dev-shm-usage");
-            command.add("--window-position=-2400,-2400");
-            command.add("--window-size=640,520");
-            command.add("--lang=tr-TR");
-            command.add(url);
+            command.add("--disable-dev-shm-usage");
+            if (interactive) {
+                command.add("--remote-debugging-address=127.0.0.1");
+                command.add("--no-startup-window");
+            } else {
+                command.add("--window-position=-2400,-2400");
+                command.add("--window-size=640,520");
+                command.add("--lang=tr-TR");
+                command.add(url);
+            }
             ProcessBuilder builder = new ProcessBuilder(command);
             builder.redirectOutput(ProcessBuilder.Redirect.DISCARD);
             builder.redirectError(ProcessBuilder.Redirect.DISCARD);
             Process started = builder.start();
             process = started;
-            startWindowGuard(started.pid());
+            if (!interactive) startWindowGuard(started.pid());
 
             long deadline = System.currentTimeMillis() + 20_000L;
             http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
-            String wsUrl = findPageWebSocket(debugPort, started, deadline);
+            String wsUrl = interactive ? findBrowserWebSocket(debugPort, deadline)
+                    : findPageWebSocket(debugPort, started, deadline);
             if (wsUrl == null) {
-                throw new IOException("hidden browser has no page target");
+                throw new IOException("Browser has no DevTools target");
             }
             connectWebSocket(wsUrl);
         }
@@ -371,6 +496,20 @@ public final class CloudflareChallengeSolver {
             if (pf != null) candidates.add(pf + "\\BraveSoftware\\Brave-Browser\\Application\\brave.exe");
             if (pf86 != null) candidates.add(pf86 + "\\BraveSoftware\\Brave-Browser\\Application\\brave.exe");
             if (local != null) candidates.add(local + "\\Chromium\\Application\\chrome.exe");
+            // Some Windows installations have only the versioned EdgeCore executable.
+            if (pf86 != null) {
+                Path core = Path.of(pf86, "Microsoft", "EdgeCore");
+                if (Files.isDirectory(core)) {
+                    try (var versions = Files.list(core)) {
+                        versions.map(dir -> dir.resolve("msedge.exe")).filter(Files::isRegularFile)
+                                .sorted(java.util.Comparator.comparingLong((Path exe) ->
+                                        exe.toFile().lastModified()).reversed())
+                                .forEach(exe -> candidates.add(exe.toString()));
+                    } catch (IOException ignored) {
+                        // Keep checking the remaining browser locations.
+                    }
+                }
+            }
             candidates.add("/usr/bin/google-chrome");
         candidates.add("/usr/bin/google-chrome-stable");
         candidates.add("/usr/bin/chromium");
@@ -434,6 +573,20 @@ public final class CloudflareChallengeSolver {
                 }
                 return true;
             }, null);
+        }
+
+        private String findBrowserWebSocket(int port, long deadline) throws Exception {
+            while (System.currentTimeMillis() < deadline && process.isAlive()) {
+                try {
+                    HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/json/version"))
+                            .timeout(Duration.ofSeconds(2)).build();
+                    String body = http.send(request, HttpResponse.BodyHandlers.ofString()).body();
+                    return stringField((JsonObject) Json.Default.parseToJsonElement(body), "webSocketDebuggerUrl");
+                } catch (IOException ignored) {
+                    Thread.sleep(150);
+                }
+            }
+            return null;
         }
 
         private String findPageWebSocket(int port, Process started, long deadline) throws Exception {
@@ -514,7 +667,7 @@ public final class CloudflareChallengeSolver {
                     // best effort
                 }
             }
-            deleteProfile();
+            if (!interactive) deleteProfile();
         }
 
         private void deleteProfile() {

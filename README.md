@@ -8,15 +8,15 @@ Android extension app, built with Rust and egui.
 ### Download & run
 
 **Windows x64** (Windows 10/11):
-1. Download `mikeyomi-windows-x64-0.3.1.zip` from [Releases](https://github.com/vvuqar2003-source/mikeyomi/releases).
+1. Download `mikeyomi-windows-x64-0.3.2.zip` from [Releases](https://github.com/vvuqar2003-source/mikeyomi/releases).
 2. Extract the **whole** ZIP (`mikeyomi.exe`, `run.cmd`, `bridge/`, `models/`, the DLLs next to the exe and `library/` together) and run `run.cmd`.
    If SmartScreen warns, choose **More info → Run anyway** (unsigned build).
 
 **Linux x64** (Ubuntu 22.04+/Debian 12+ or similar desktop):
-1. Download `mikeyomi-linux-x64-0.3.1.tar.gz` from [Releases](https://github.com/vvuqar2003-source/mikeyomi/releases).
+1. Download `mikeyomi-linux-x64-0.3.2.tar.gz` from [Releases](https://github.com/vvuqar2003-source/mikeyomi/releases).
 2. Extract and run (keep the bundled `models/` folder next to `mikeyomi`):
    ```bash
-   tar -xzf mikeyomi-linux-x64-0.3.1.tar.gz
+   tar -xzf mikeyomi-linux-x64-0.3.2.tar.gz
    cd mikeyomi-linux-x64
    chmod +x run.sh mikeyomi bridge/jre/bin/java
    ./run.sh
@@ -55,6 +55,18 @@ Edge, Chrome, Chromium or Brave must be installed (launched hidden/off-screen on
 - **Page jump:** clicking the page counter in the Classic reader top bar or the Desktop page chip opens a page
   picker (slider, page number field, First/Last/Go). Works in paged and Webtoon modes; Webtoon loads missing
   pages up to the chosen page and scrolls to it.
+- **Distraction-free reader:** center tap or **H** hides and restores the reader's top and bottom bars in
+  paged and Webtoon modes; bars reset when the reader is reopened.
+- **Backup & restore:** **Settings → Backup** creates a portable JSON backup and restores it with
+  confirmation. Settings, library entries, reading progress/history, local sources, repositories and
+  tracking links are included; downloads, extensions and translation caches are excluded.
+- **AniList & MyAnimeList tracking:** connect with an access token in **Settings → Tracking** (or from the
+  **Track** dialog on a manga detail page), search and link manga, edit status/chapters/score, sync on demand
+  and automatically sync progress when a chapter is completed. Tokens stay in the local data folder.
+- **Open in WebView:** APK sources that fail to open can be opened in a standalone Chromium/Edge/Chrome
+  window from the source header or the Retry area. After signing in or completing a challenge, closing the
+  window syncs cookies and User-Agent and reloads the source; **Settings → Cookies** clears one source or all
+  WebView sessions/profiles.
 - **In-app translation (Windows and Linux, downloaded chapters only):** embedded Rust translation core
   (`comic-translate-core`) with bundled ONNX detection/OCR/inpainting models; no separate translation
   app. Works on Windows (DirectML GPU with CPU fallback) and Linux (CPU ONNX Runtime), for CBZ chapters in
@@ -77,7 +89,7 @@ Edge, Chrome, Chromium or Brave must be installed (launched hidden/off-screen on
 Requires Rust (`rustup`), the `bridge/` runtime (JRE + `Suwayomi-Server` JAR + compiled bridge classes;
 included in the release archives, excluded from Git) and Java 17+ to compile the bridge.
 
-- **Windows:** `cargo build --release`, `.\test.cmd`, `.\package_release.ps1 -Version 0.3.1` (ZIP + SHA-256).
+- **Windows:** `cargo build --release`, `.\test.cmd`, `.\package_release.ps1 -Version 0.3.2` (ZIP + SHA-256).
 - **Linux:** run `bridge/build_bridge.sh` and `bridge/build_suwayomi.sh`, then `cargo build --release --locked`;
   the packaging steps are in `packaging/linux-release.yml` (which also fetches `models/` from the Windows
   release; move it to `.github/workflows/` to run it in CI).
@@ -104,15 +116,15 @@ Rust ve egui ile tek masaüstü uygulamasında birleştiren Windows ve Linux uyg
 ### İndirme ve çalıştırma
 
 **Windows x64** (Windows 10/11):
-1. [Releases](https://github.com/vvuqar2003-source/mikeyomi/releases) sayfasından `mikeyomi-windows-x64-0.3.1.zip` indir.
+1. [Releases](https://github.com/vvuqar2003-source/mikeyomi/releases) sayfasından `mikeyomi-windows-x64-0.3.2.zip` indir.
 2. ZIP'i **tamamen** bir klasöre çıkar (`mikeyomi.exe`, `run.cmd`, `bridge/`, `models/`, exe yanındaki DLL'ler ve `library/` birlikte kalsın) ve
    `run.cmd` dosyasını çalıştır. SmartScreen uyarısında **Daha fazla bilgi → Yine de çalıştır** seç.
 
 **Linux x64** (Ubuntu 22.04+/Debian 12+ or similar desktop):
-1. [Releases](https://github.com/vvuqar2003-source/mikeyomi/releases) sayfasından `mikeyomi-linux-x64-0.3.1.tar.gz` indir.
+1. [Releases](https://github.com/vvuqar2003-source/mikeyomi/releases) sayfasından `mikeyomi-linux-x64-0.3.2.tar.gz` indir.
 2. Çıkar ve çalıştır (`models/` klasörü `mikeyomi` yanında kalsın):
    ```bash
-   tar -xzf mikeyomi-linux-x64-0.3.1.tar.gz
+   tar -xzf mikeyomi-linux-x64-0.3.2.tar.gz
    cd mikeyomi-linux-x64
    chmod +x run.sh mikeyomi bridge/jre/bin/java
    ./run.sh
@@ -154,6 +166,18 @@ kurulu olmalıdır (gerektiğinde görünmez/ekran dışı açılır).
 - **Sayfaya atlama:** Klasik okuyucu üst çubuğundaki sayfa sayacına veya Masaüstü sayfa rozetine tıklayınca
   kaydırıcı, sayfa numarası kutusu, İlk/Son ve Git düğmeleri olan sayfa seçici açılır. Sayfa ve Webtoon
   modlarında çalışır; Webtoon'da hedefe kadarki eksik sayfalar yüklenip görünüm hedef sayfaya kaydırılır.
+- **Dikkat dağıtmayan okuyucu:** ortaya dokunmak veya **H** tuşu okuyucunun üst ve alt çubuklarını gizler;
+  sayfa ve Webtoon modlarında çalışır. Okuyucu yeniden açıldığında çubuklar geri gelir.
+- **Yedekleme ve geri yükleme:** **Ayarlar → Yedekleme** taşınabilir bir JSON yedeği oluşturur ve onay
+  isteyerek geri yükler. Ayarlar, kitaplık kayıtları, okuma ilerlemesi/geçmişi, yerel kaynaklar, depolar ve
+  takip bağlantıları dahildir; indirilen dosyalar, uzantılar ve çeviri önbelleği hariçtir.
+- **AniList ve MyAnimeList takibi:** **Ayarlar → Takip** bölümünde (veya manga detayındaki **Takip**
+  penceresinde) erişim anahtarıyla bağlanın, manga arayıp bağlayın, durum/bölüm/puan düzenleyin, istendiğinde
+  eşitleyin; bir bölüm tamamlandığında ilerleme otomatik eşitlenir. Erişim anahtarları yerel veri klasöründe kalır.
+- **WebView ile aç:** açılamayan APK kaynakları, kaynak başlığındaki dünya simgesi veya Tekrar dene alanındaki
+  düğmeyle ayrı bir Chromium/Edge/Chrome penceresinde açılabilir. Giriş yapıp doğrulamayı tamamladıktan sonra
+  pencereyi kapatın; çerezler ve User-Agent eşitlenip kaynak yenilenir. **Ayarlar → Çerezler** tek kaynağın
+  veya tüm WebView oturumlarının çerezlerini/profillerini temizler.
 - **Uygulama içi çeviri (Windows ve Linux, yalnızca indirilmiş bölümler):** gömülü Rust çeviri çekirdeği
   (`comic-translate-core`) ve paketlenmiş ONNX tespit/OCR/inpainting modelleri; ayrı çeviri uygulaması
   gerekmez. Windows'ta DirectML GPU (gerekirse CPU), Linux'ta CPU ONNX Runtime ile etkin indirme
@@ -182,7 +206,7 @@ modelleri ve sözlükleri) ve Windows'ta exe yanına kopyalanan `translate-runti
 aynı `models/` klasörünü Linux arşivine ekler (Linux'ta CPU ONNX Runtime kullanılır, Windows DLL'leri
 gerekmez). Bunlar Git dışında tutulur.
 
-- **Windows:** `cargo build --release`, `.\test.cmd`, `.\package_release.ps1 -Version 0.3.1` (ZIP + SHA-256).
+- **Windows:** `cargo build --release`, `.\test.cmd`, `.\package_release.ps1 -Version 0.3.2` (ZIP + SHA-256).
 - **Linux:** `bridge/build_bridge.sh` ve `bridge/build_suwayomi.sh` çalıştır, ardından `cargo build --release --locked`;
   paketleme adımları `packaging/linux-release.yml` içindedir (Windows sürümünden `models/` klasörünü de indirir;
   CI'da çalıştırmak için `.github/workflows/` altına taşı).

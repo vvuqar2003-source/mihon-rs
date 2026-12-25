@@ -568,6 +568,18 @@ fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+fn documents_dir() -> PathBuf {
+    #[cfg(not(windows))]
+    if let Some(documents) = xdg_user_dir("XDG_DOCUMENTS_DIR") {
+        return documents;
+    }
+    home_dir().join("Documents")
+}
+
+fn default_backup_dir() -> PathBuf {
+    documents_dir().join("Mikeyomi Yedekleri")
+}
+
 /// Reads a localized XDG user folder (Desktop/Documents/Download) on Linux desktops.
 #[cfg(not(windows))]
 fn xdg_user_dir(key: &str) -> Option<PathBuf> {
@@ -807,6 +819,7 @@ enum OnlineSourceKind {
         jar: PathBuf,
         pkg: String,
         index: usize,
+        base_url: String,
     },
 }
 
@@ -987,6 +1000,12 @@ enum HistoryDelete {
     All,
 }
 
+#[derive(Clone)]
+enum BackupRequest {
+    Create,
+    Restore(PathBuf),
+}
+
 struct CoverBitmap {
     width: usize,
     height: usize,
@@ -1086,6 +1105,23 @@ struct UpdateCheck {
 }
 
 enum ExtMsg {
+    WebViewDone {
+        source_id: Option<String>,
+        result: Result<(), String>,
+    },
+    TrackConnected {
+        service: crate::tracking::TrackerService,
+        result: Result<String, String>,
+    },
+    TrackSearchDone {
+        generation: u64,
+        service: crate::tracking::TrackerService,
+        result: Result<Vec<crate::tracking::TrackSearchResult>, String>,
+    },
+    TrackSynced {
+        manga: String,
+        result: Result<(), String>,
+    },
     UpdatesProgress {
         done: usize,
         total: usize,
@@ -1251,6 +1287,9 @@ struct ReaderApp {
     online_searching: bool,
     online_results: Vec<SearchResult>,
     online_error: Option<String>,
+    webview_busy: bool,
+    webview_message: Option<String>,
+    webview_clear: Option<String>,
     online_search_gen: u64,
     browse_lang_open: bool,
     ext_lang_open: bool,
@@ -1336,6 +1375,25 @@ struct ReaderApp {
     translation_chapters: HashMap<(PathBuf, String, String), ChapterTranslationUi>,
     /// Pending page jump in Webtoon mode (0-based page index).
     webtoon_scroll_to: Option<usize>,
+    /// Hide the reader's top and bottom bars for immersive reading.
+    reader_bars_hidden: bool,
+    tracking: crate::tracking::TrackingStore,
+    tracking_service: crate::tracking::TrackerService,
+    tracking_token_input: String,
+    tracking_busy: bool,
+    tracking_search_busy: bool,
+    tracking_message: Option<String>,
+    tracking_error: Option<String>,
+    tracking_dialog_manga: Option<usize>,
+    tracking_query: String,
+    tracking_results: Vec<crate::tracking::TrackSearchResult>,
+    tracking_search_gen: u64,
+    backup_dir: String,
+    backup_file: String,
+    backup_message: Option<String>,
+    backup_error: Option<String>,
+    backup_confirm: Option<PathBuf>,
+    backup_request: Option<BackupRequest>,
 }
 
 impl ReaderApp {
@@ -1467,6 +1525,9 @@ impl ReaderApp {
             online_searching: false,
             online_results: Vec::new(),
             online_error: None,
+            webview_busy: false,
+            webview_message: None,
+            webview_clear: None,
             online_search_gen: 0,
             browse_lang_open: false,
             ext_lang_open: false,
@@ -1542,7 +1603,29 @@ impl ReaderApp {
             #[cfg(translation)]
             translation_chapters: HashMap::new(),
             webtoon_scroll_to: None,
+            reader_bars_hidden: false,
+            tracking: crate::tracking::TrackingStore::load(),
+            tracking_service: crate::tracking::TrackerService::AniList,
+            tracking_token_input: String::new(),
+            tracking_busy: false,
+            tracking_search_busy: false,
+            tracking_message: None,
+            tracking_error: None,
+            tracking_dialog_manga: None,
+            tracking_query: String::new(),
+            tracking_results: Vec::new(),
+            tracking_search_gen: 0,
+            backup_dir: default_backup_dir().to_string_lossy().into_owned(),
+            backup_file: String::new(),
+            backup_message: None,
+            backup_error: None,
+            backup_confirm: None,
+            backup_request: None,
         };
+        app.tracking_token_input = app.tracking.token(app.tracking_service).to_string();
+        if let Some(latest) = crate::backup::latest_backup(std::path::Path::new(&app.backup_dir)) {
+            app.backup_file = latest.to_string_lossy().into_owned();
+        }
         if !app.folder.unavailable { app.rescan_downloads(); }
         app.reload_library();
         app.rebuild_online_sources();
@@ -1552,6 +1635,27 @@ impl ReaderApp {
                 "settings" => {
                     app.tab = Tab::More;
                     app.more_page = MorePage::Settings;
+                }
+                "settings-tracking" => {
+                    app.tab = Tab::More;
+                    app.more_page = MorePage::Settings;
+                    if app.settings.desktop {
+                        app.desktop.preferences = 6;
+                    }
+                }
+                "settings-backup" => {
+                    app.tab = Tab::More;
+                    app.more_page = MorePage::Settings;
+                    if app.settings.desktop {
+                        app.desktop.preferences = 7;
+                    }
+                }
+                "tracking-dialog" => {
+                    if !app.mangas.is_empty() {
+                        app.tab = Tab::Library;
+                        app.selected_manga = Some(0);
+                        app.open_tracking_dialog(0);
+                    }
                 }
                 "picker-file" => app.open_local_picker(LocalPickerMode::File),
                 "picker-folder" => app.open_local_picker(LocalPickerMode::Folder),
@@ -2548,6 +2652,7 @@ impl ReaderApp {
                         jar: jar.clone(),
                         pkg: entry.pkg_name.clone(),
                         index: source.index,
+                        base_url: source.base_url.clone(),
                     },
                 });
             }
@@ -2594,6 +2699,91 @@ impl ReaderApp {
         while let Ok(message) = self.ext_rx.try_recv() {
             touch_ui_activity();
             match message {
+                ExtMsg::WebViewDone { source_id, result } => {
+                    self.webview_busy = false;
+                    match result {
+                        Err(error) => self.webview_message = Some(error),
+                        Ok(()) if source_id.is_none() => {
+                            self.webview_message = Some(desktop::tr("Çerezler temizlendi", "Cookies cleared").into());
+                        }
+                        Ok(()) => {
+                            let current = self.online_source.and_then(|i| self.online_sources.get(i));
+                            if current.is_some_and(|source| Some(&source.id) == source_id.as_ref()) {
+                                // Invalidate both cached feeds and any in-flight list response.
+                                for kind in [SuggestKind::Popular, SuggestKind::Latest] {
+                                    *self.feeds.list(kind) = Default::default();
+                                }
+                                self.reload_source(ctx);
+                            }
+                        }
+                    }
+                }
+                ExtMsg::TrackConnected { service, result } => {
+                    self.tracking_busy = false;
+                    match result {
+                        Ok(account) => {
+                            let token = self.tracking_token_input.trim().to_string();
+                            self.tracking.tokens.insert(service.id().to_string(), token);
+                            self.tracking
+                                .accounts
+                                .insert(service.id().to_string(), account.clone());
+                            self.tracking.save();
+                            self.tracking_error = None;
+                            self.tracking_message = Some(crate::trf!(
+                                "{} hesabına bağlandı: {}",
+                                "Connected to {} as {}",
+                                service.label(),
+                                account
+                            ));
+                        }
+                        Err(error) => {
+                            self.tracking_error = Some(error);
+                        }
+                    }
+                }
+                ExtMsg::TrackSearchDone {
+                    generation,
+                    service,
+                    result,
+                } => {
+                    if generation == self.tracking_search_gen {
+                        self.tracking_search_busy = false;
+                        match result {
+                            Ok(items) => {
+                                self.tracking_results = items;
+                                self.tracking_error = None;
+                                if self.tracking_results.is_empty() {
+                                    self.tracking_error = Some(crate::trf!(
+                                        "{} üzerinde sonuç bulunamadı.",
+                                        "No results found on {}.",
+                                        service.label()
+                                    ));
+                                }
+                            }
+                            Err(error) => {
+                                self.tracking_results.clear();
+                                self.tracking_error = Some(error);
+                            }
+                        }
+                    }
+                }
+                ExtMsg::TrackSynced { manga, result } => {
+                    match result {
+                        Ok(()) => {
+                            self.tracking_error = None;
+                            self.tracking_message = Some(crate::trf!(
+                                "\"{manga}\" takip listesiyle eşitlendi.",
+                                "\"{manga}\" synced with tracking list."
+                            ));
+                        }
+                        Err(error) => {
+                            self.tracking_error = Some(crate::trf!(
+                                "\"{manga}\" eşitlenemedi: {error}",
+                                "Could not sync \"{manga}\": {error}"
+                            ));
+                        }
+                    }
+                }
                 ExtMsg::StoreFetched { url, result } => {
                     match result {
                         Ok(store) => {
@@ -4449,6 +4639,7 @@ impl ReaderApp {
             }
             self.translation_enabled = enable_translation;
         }
+        self.reader_bars_hidden = false;
         self.page_picker_open = false;
         self.webtoon_scroll_to = None;
         self.selected_chapter = Some(index);
@@ -4706,7 +4897,7 @@ impl ReaderApp {
 
     /// Saves reading progress when the webtoon viewport actually moves to another page; merely
     /// opening a chapter does not create a progress entry.
-    fn record_webtoon_progress(&mut self, page: usize) {
+    fn record_webtoon_progress(&mut self, ctx: &egui::Context, page: usize) {
         let (Some(manga_idx), Some(chapter_idx)) = (self.selected_manga, self.selected_chapter)
         else {
             return;
@@ -4725,6 +4916,13 @@ impl ReaderApp {
         if progress_entry_is_started(page, total) {
             self.remember_source(manga_idx);
             self.progress.set(&manga_name, &chapter_name, page, total);
+            if self
+                .progress
+                .get(&manga_name, &chapter_name)
+                .is_some_and(progress_is_completed)
+            {
+                self.tracking_progress_changed(ctx, manga_idx);
+            }
         }
     }
 
@@ -4881,6 +5079,13 @@ impl ReaderApp {
         if progress_entry_is_started(page, total) {
             self.remember_source(manga_idx);
             self.progress.set(&manga_name, &chapter_name, page, total);
+            if self
+                .progress
+                .get(&manga_name, &chapter_name)
+                .is_some_and(progress_is_completed)
+            {
+                self.tracking_progress_changed(ctx, manga_idx);
+            }
         }
         self.load_page(ctx);
         let _ = chapter_idx;
@@ -7267,10 +7472,12 @@ impl ReaderApp {
             .filter(|(entry_manga, _)| entry_manga == &name)
             .count();
 
+        let tracked = self.tracking.links.get(&name).cloned();
         let mut open_batch = false;
         let mut add_library = false;
         let mut remove_library = false;
         let mut delete_all_downloads = false;
+        let mut tracking_requested = false;
         let back = screen_top_bar(ui, &pal, &name, true, |ui| {
             if is_online && chapters_loaded && chapter_count > 0 {
                 if ui_theme::icon_button(ui, &pal, Icon::Download, crate::i18n::t("Toplu indir")).clicked() {
@@ -7429,6 +7636,25 @@ impl ReaderApp {
                             add_library = true;
                         }
                     }
+                    ui.add_space(8.0);
+                    let (track_label, track_icon, track_kind) = if let Some(link) = &tracked {
+                        (
+                            crate::trf!("Takip: {}", "Tracking: {}", link.service.label()),
+                            Icon::BookmarkFilled,
+                            ButtonKind::Tonal,
+                        )
+                    } else {
+                        (
+                            crate::i18n::t("Takip et").to_string(),
+                            Icon::Bookmark,
+                            ButtonKind::Outlined,
+                        )
+                    };
+                    if ui_theme::m3_button(ui, &pal, track_kind, &track_label, Some(track_icon), true)
+                        .clicked()
+                    {
+                        tracking_requested = true;
+                    }
                     if downloaded_for_manga > 0 {
                         ui.add_space(8.0);
                         if ui_theme::m3_button(
@@ -7544,6 +7770,9 @@ impl ReaderApp {
                 }
                 ui.add_space(26.0);
             });
+        if tracking_requested {
+            self.open_tracking_dialog(manga_idx);
+        }
         self.finish_details(ctx, manga_idx, desktop::DetailActions {
             open: action.or(open_request), download: download_request, delete: delete_chapter_request,
             add: add_library, remove: remove_library, delete_all: delete_all_downloads,
@@ -7562,6 +7791,9 @@ impl ReaderApp {
         self.page_error = None;
         self.page_loading = false;
         self.library_confirm = None;
+        self.tracking_dialog_manga = None;
+        self.tracking_search_gen += 1;
+        self.tracking_search_busy = false;
         if self.batch_dialog.is_some() {
             self.batch_dialog = None;
             self.batch_confirm = None;
@@ -8771,6 +9003,946 @@ impl ReaderApp {
         }
     }
 
+    fn reload_source(&mut self, ctx: &egui::Context) {
+        match self.browse_view {
+            BrowseView::Search if !self.online_query.trim().is_empty() => {
+                self.start_online_search(ctx)
+            }
+            BrowseView::Latest => self.request_suggestions(ctx, SuggestKind::Latest, 1, true),
+            _ => self.request_suggestions(ctx, SuggestKind::Popular, 1, true),
+        }
+    }
+
+    fn webview_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        pal: &Palette,
+        icon: bool,
+    ) {
+        let Some(source) = self.online_source.and_then(|i| self.online_sources.get(i)) else {
+            return;
+        };
+        let OnlineSourceKind::Apk {
+            jar,
+            index,
+            base_url,
+            ..
+        } = &source.kind
+        else {
+            return;
+        };
+        let label = desktop::tr("WebView'da aç", "Open in WebView");
+        let clicked = if icon {
+            ui.add_enabled_ui(!self.webview_busy, |ui| {
+                ui_theme::icon_button(ui, pal, Icon::Globe, label).clicked()
+            })
+            .inner
+        } else {
+            ui_theme::m3_button(
+                ui,
+                pal,
+                ButtonKind::Outlined,
+                label,
+                Some(Icon::Globe),
+                !self.webview_busy,
+            )
+            .clicked()
+        };
+        if clicked {
+            let (jar, index, mut url) = (jar.clone(), *index, base_url.clone());
+            let id = source.id.clone();
+            self.webview_clear = None;
+            self.webview_busy = true;
+            self.webview_message = None;
+            let tx = self.ext_tx.clone();
+            let ctx = ctx.clone();
+            thread::spawn(move || {
+                let result = (|| {
+                    if url.trim().is_empty() {
+                        url = apk_bridge::list_sources(&jar)?
+                            .into_iter()
+                            .find(|source| source.index == index)
+                            .map(|source| source.base_url)
+                            .unwrap_or_default();
+                    }
+                    if url.trim().is_empty() {
+                        return Err(desktop::tr(
+                            "Kaynak adresi bulunamadı",
+                            "Source URL unavailable",
+                        )
+                        .into());
+                    }
+                    apk_bridge::webview("open", &id, &url)
+                })();
+                let _ = tx.send(ExtMsg::WebViewDone {
+                    source_id: Some(id),
+                    result,
+                });
+                ctx.request_repaint();
+            });
+        }
+    }
+
+    fn webview_settings(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, pal: &Palette) {
+        settings_section_label(ui, pal, desktop::tr("WebView çerezleri", "WebView cookies"));
+        ui.label(desktop::tr(
+            "Çerezler ve tarayıcı profilleri silinir.",
+            "Clearing cookies also deletes browser profiles.",
+        ));
+        if let Some(message) = &self.webview_message {
+            ui.label(message);
+        }
+        let clear = desktop::tr("Çerezleri temizle", "Clear cookies");
+        for (id, name) in std::iter::once(("", desktop::tr("Tüm kaynaklar", "All sources"))).chain(
+            self.online_sources.iter().filter_map(|source| {
+                matches!(source.kind, OnlineSourceKind::Apk { .. })
+                    .then_some((source.id.as_str(), source.name.as_str()))
+            }),
+        ) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(name);
+                if self.webview_clear.as_deref() == Some(id) {
+                    if ui.button(desktop::tr("İptal", "Cancel")).clicked() {
+                        self.webview_clear = None;
+                    }
+                    if ui.button(desktop::tr("Sil", "Delete")).clicked() {
+                        let id = id.to_owned();
+                        self.webview_clear = None;
+                        self.webview_message = None;
+                        self.webview_busy = true;
+                        let tx = self.ext_tx.clone();
+                        let ctx = ctx.clone();
+                        thread::spawn(move || {
+                            let action = if id.is_empty() { "clear-all" } else { "clear" };
+                            let result = apk_bridge::webview(action, &id, "");
+                            let _ = tx.send(ExtMsg::WebViewDone {
+                                source_id: None,
+                                result,
+                            });
+                            ctx.request_repaint();
+                        });
+                    }
+                } else if ui
+                    .add_enabled(!self.webview_busy, egui::Button::new(clear))
+                    .clicked()
+                {
+                    self.webview_clear = Some(id.to_owned());
+                }
+            });
+        }
+    }
+
+    fn tracking_connect_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        pal: &Palette,
+    ) {
+        let busy = self.tracking_busy || self.tracking_search_busy;
+        ui.label(
+            egui::RichText::new(crate::i18n::t("Takip servisi"))
+                .font(ui_theme::font_medium(13.5))
+                .color(pal.on_surface),
+        );
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            for service in crate::tracking::TrackerService::ALL {
+                let selected = self.tracking_service == service;
+                let clicked = ui
+                    .add_enabled_ui(!busy, |ui| {
+                        ui_theme::chip(ui, pal, service.label(), selected)
+                    })
+                    .inner
+                    .clicked();
+                if clicked && !selected {
+                    self.tracking_service = service;
+                    self.tracking_token_input = self.tracking.token(service).to_string();
+                    self.tracking_error = None;
+                    self.tracking_message = None;
+                    self.tracking_results.clear();
+                    self.tracking_query.clear();
+                    self.tracking_search_gen += 1;
+                }
+                ui.add_space(4.0);
+            }
+        });
+        let account = self.tracking.account(self.tracking_service).to_string();
+        let status = if account.is_empty() {
+            crate::i18n::t("Bağlı değil").to_string()
+        } else {
+            crate::trf!("Bağlı hesap: {account}", "Connected account: {account}").to_string()
+        };
+        ui.label(
+            egui::RichText::new(status)
+                .font(ui_theme::font_medium(12.5))
+                .color(if account.is_empty() {
+                    pal.on_surface_variant
+                } else {
+                    pal.primary
+                }),
+        );
+        ui.add_space(6.0);
+        let mut connect_now = false;
+        ui.horizontal_wrapped(|ui| {
+            let edit_w = (ui.available_width() - 190.0).max(140.0);
+            ui.add_enabled_ui(!busy, |ui| {
+                ui.add_sized(
+                    [edit_w, 32.0],
+                    egui::TextEdit::singleline(&mut self.tracking_token_input)
+                        .password(true)
+                        .font(ui_theme::font_regular(13.0))
+                        .text_color(pal.on_surface)
+                        .hint_text(crate::i18n::t("Erişim anahtarı (token)")),
+                );
+            });
+            if ui
+                .add_enabled_ui(!busy, |ui| {
+                    ui_theme::m3_button(
+                        ui,
+                        pal,
+                        ButtonKind::Filled,
+                        crate::i18n::t("Bağlan"),
+                        Some(Icon::Check),
+                        true,
+                    )
+                })
+                .inner
+                .clicked()
+            {
+                connect_now = true;
+            }
+            if !account.is_empty()
+                && ui_theme::m3_button(
+                    ui,
+                    pal,
+                    ButtonKind::Outlined,
+                    crate::i18n::t("Bağlantıyı kes"),
+                    Some(Icon::Close),
+                    !busy,
+                )
+                .clicked()
+            {
+                let service = self.tracking_service;
+                self.tracking.tokens.remove(service.id());
+                self.tracking.accounts.remove(service.id());
+                self.tracking
+                    .links
+                    .retain(|_, link| link.service != service);
+                self.tracking.save();
+                self.tracking_token_input.clear();
+                self.tracking_message = Some(
+                    crate::trf!("{} bağlantısı kesildi.", "{} disconnected.", service.label())
+                        .to_string(),
+                );
+                self.tracking_error = None;
+            }
+        });
+        if connect_now {
+            self.start_tracking_connect(ctx);
+        }
+        if self.tracking_busy {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(crate::i18n::t("Bağlanıyor..."));
+            });
+        }
+        ui.add_space(4.0);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(crate::i18n::t(
+                    "AniList (anilist.co/settings/developer) veya MyAnimeList (myanimelist.net/apiconfig) üzerinden aldığınız OAuth erişim anahtarını yapıştırın. Anahtar yalnızca bu cihazda saklanır.",
+                ))
+                .font(ui_theme::font_regular(11.5))
+                .color(pal.on_surface_variant),
+            )
+            .wrap(),
+        );
+    }
+
+    fn start_tracking_connect(&mut self, ctx: &egui::Context) {
+        if self.tracking_busy || self.tracking_search_busy {
+            return;
+        }
+        let service = self.tracking_service;
+        let token = self.tracking_token_input.trim().to_string();
+        if token.is_empty() {
+            self.tracking_error = Some(crate::i18n::t("Erişim anahtarı boş.").to_string());
+            self.tracking_message = None;
+            return;
+        }
+        self.tracking_busy = true;
+        self.tracking_error = None;
+        self.tracking_message = None;
+        let tx = self.ext_tx.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let result = crate::tracking::verify(service, &token);
+            let _ = tx.send(ExtMsg::TrackConnected { service, result });
+            ctx.request_repaint();
+        });
+    }
+
+    fn tracking_read_chapters(&self, manga_idx: usize) -> u32 {
+        let Some(manga) = self.mangas.get(manga_idx) else {
+            return 0;
+        };
+        let Some(chapters) = manga.chapters.as_ref() else {
+            return 0;
+        };
+        chapters
+            .iter()
+            .filter(|chapter| {
+                self.progress
+                    .get(&manga.name, &chapter.name)
+                    .is_some_and(progress_is_completed)
+            })
+            .count() as u32
+    }
+
+    fn start_tracking_search(&mut self, ctx: &egui::Context) {
+        if self.tracking_busy || self.tracking_search_busy {
+            return;
+        }
+        let query = self.tracking_query.trim().to_string();
+        if query.is_empty() {
+            self.tracking_error =
+                Some(crate::i18n::t("Aramak için bir manga adı yazın.").to_string());
+            self.tracking_results.clear();
+            return;
+        }
+        let service = self.tracking_service;
+        let token = self.tracking.token(service).to_string();
+        if token.trim().is_empty() {
+            self.tracking_error = Some(
+                crate::trf!(
+                    "Önce {} hesabına bağlanın.",
+                    "Connect to {} first.",
+                    service.label()
+                )
+                .to_string(),
+            );
+            self.tracking_results.clear();
+            return;
+        }
+        self.tracking_search_gen += 1;
+        let generation = self.tracking_search_gen;
+        self.tracking_search_busy = true;
+        self.tracking_error = None;
+        self.tracking_results.clear();
+        let tx = self.ext_tx.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let result = crate::tracking::search(service, &token, &query);
+            let _ = tx.send(ExtMsg::TrackSearchDone {
+                generation,
+                service,
+                result,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    fn queue_tracking_sync(&mut self, ctx: &egui::Context, manga_name: &str) {
+        let Some(link) = self.tracking.links.get(manga_name).cloned() else {
+            return;
+        };
+        let token = self.tracking.token(link.service).trim().to_string();
+        if token.is_empty() {
+            self.tracking_error = Some(
+                crate::trf!(
+                    "{} için erişim anahtarı yok. Ayarlar > Takip bölümünden bağlanın.",
+                    "No access token for {}. Connect in Settings > Tracking.",
+                    link.service.label()
+                )
+                .to_string(),
+            );
+            return;
+        }
+        let tx = self.ext_tx.clone();
+        let ctx = ctx.clone();
+        let manga = manga_name.to_string();
+        thread::spawn(move || {
+            let result = crate::tracking::update(link.service, &token, &link);
+            let _ = tx.send(ExtMsg::TrackSynced { manga, result });
+            ctx.request_repaint();
+        });
+    }
+
+    /// When a chapter is completed, advance the linked tracking entry (never backwards) and
+    /// sync it to the remote service in the background.
+    fn tracking_progress_changed(&mut self, ctx: &egui::Context, manga_idx: usize) {
+        let Some(manga_name) = self.mangas.get(manga_idx).map(|manga| manga.name.clone()) else {
+            return;
+        };
+        if !self.tracking.links.contains_key(&manga_name) {
+            return;
+        }
+        let read = self.tracking_read_chapters(manga_idx);
+        let changed = self
+            .tracking
+            .links
+            .get_mut(&manga_name)
+            .is_some_and(|link| crate::tracking::advance_progress(link, read));
+        if changed {
+            self.tracking.save();
+            self.queue_tracking_sync(ctx, &manga_name);
+        }
+    }
+
+    fn open_tracking_dialog(&mut self, manga_idx: usize) {
+        self.tracking_dialog_manga = Some(manga_idx);
+        self.tracking_query.clear();
+        self.tracking_results.clear();
+        self.tracking_error = None;
+        self.tracking_message = None;
+        self.tracking_search_gen += 1;
+        self.tracking_search_busy = false;
+        self.tracking_token_input = self.tracking.token(self.tracking_service).to_string();
+    }
+
+    fn tracking_settings(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        pal: &Palette,
+    ) {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(crate::i18n::t(
+                    "AniList veya MyAnimeList hesabınızı bağlayın. Takip ettiğiniz mangaların okuma ilerlemesi yeni bir bölüm tamamlandığında otomatik olarak eşitlenir.",
+                ))
+                .font(ui_theme::font_regular(12.0))
+                .color(pal.on_surface_variant),
+            )
+            .wrap(),
+        );
+        ui.add_space(8.0);
+        self.tracking_connect_controls(ui, ctx, pal);
+        ui.add_space(10.0);
+        ui_theme::divider(ui, pal);
+        ui.add_space(10.0);
+        ui.label(
+            egui::RichText::new(crate::i18n::t("Takip edilen mangalar"))
+                .font(ui_theme::font_medium(14.0))
+                .color(pal.on_surface),
+        );
+        ui.add_space(4.0);
+        if self.tracking.links.is_empty() {
+            ui.label(
+                egui::RichText::new(crate::i18n::t(
+                    "Henüz takip edilen manga yok. Bir manganın detay sayfasındaki Takip düğmesini kullanın.",
+                ))
+                .font(ui_theme::font_regular(12.0))
+                .color(pal.on_surface_variant),
+            );
+        } else {
+            let mut names: Vec<String> = self.tracking.links.keys().cloned().collect();
+            names.sort_by_key(|name| name.to_lowercase());
+            let mut remove: Option<String> = None;
+            for name in names {
+                let Some(link) = self.tracking.links.get(&name).cloned() else {
+                    continue;
+                };
+                egui::Frame::none()
+                    .fill(pal.surface_high)
+                    .rounding(egui::Rounding::same(10.0))
+                    .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&name)
+                                            .font(ui_theme::font_medium(13.5))
+                                            .color(pal.on_surface),
+                                    )
+                                    .truncate(),
+                                );
+                                let progress = if let Some(total) = link.total {
+                                    format!("{} / {total}", link.progress)
+                                } else {
+                                    link.progress.to_string()
+                                };
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} · {} · {}",
+                                        link.service.label(),
+                                        link.status.label(),
+                                        progress
+                                    ))
+                                    .font(ui_theme::font_regular(11.5))
+                                    .color(pal.on_surface_variant),
+                                );
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui_theme::icon_button(
+                                        ui,
+                                        pal,
+                                        Icon::Close,
+                                        crate::i18n::t("Takibi kaldır"),
+                                    )
+                                    .clicked()
+                                    {
+                                        remove = Some(name.clone());
+                                    }
+                                },
+                            );
+                        });
+                    });
+                ui.add_space(5.0);
+            }
+            if let Some(name) = remove {
+                self.tracking.links.remove(&name);
+                self.tracking.save();
+            }
+        }
+        if let Some(message) = &self.tracking_message {
+            ui.add_space(8.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(message)
+                        .font(ui_theme::font_medium(12.5))
+                        .color(pal.primary),
+                )
+                .wrap(),
+            );
+        }
+        if let Some(error) = &self.tracking_error {
+            ui.add_space(8.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(error)
+                        .font(ui_theme::font_regular(12.5))
+                        .color(pal.error),
+                )
+                .wrap(),
+            );
+        }
+    }
+
+    fn tracking_dialog(&mut self, ctx: &egui::Context) {
+        let Some(manga_idx) = self.tracking_dialog_manga else {
+            return;
+        };
+        let Some(manga_name) = self.mangas.get(manga_idx).map(|manga| manga.name.clone()) else {
+            self.tracking_dialog_manga = None;
+            return;
+        };
+        let pal = self.pal();
+        let mut close = false;
+        let card_w = 460.0_f32.min(ctx.screen_rect().width() - 32.0);
+        egui::Area::new(egui::Id::new("track_dialog_backdrop"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(ctx.screen_rect().min)
+            .show(ctx, |ui| {
+                let (rect, response) =
+                    ui.allocate_exact_size(ctx.screen_rect().size(), egui::Sense::click());
+                ui.painter()
+                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(150));
+                if response.clicked() {
+                    close = true;
+                }
+            });
+        egui::Area::new(egui::Id::new("track_dialog_card"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(pal.surface_high)
+                    .rounding(egui::Rounding::same(24.0))
+                    .stroke(egui::Stroke::new(1.0, pal.outline_variant))
+                    .shadow(egui::epaint::Shadow {
+                        offset: egui::vec2(0.0, 8.0),
+                        blur: 28.0,
+                        spread: 0.0,
+                        color: egui::Color32::from_black_alpha(140),
+                    })
+                    .inner_margin(egui::Margin::same(22.0))
+                    .show(ui, |ui| {
+                        ui.set_width(card_w - 44.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(crate::i18n::t("Takip"))
+                                    .font(ui_theme::font_bold(20.0))
+                                    .color(pal.on_surface),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui_theme::icon_button(
+                                        ui,
+                                        &pal,
+                                        Icon::Close,
+                                        crate::i18n::t("Kapat"),
+                                    )
+                                    .clicked()
+                                    {
+                                        close = true;
+                                    }
+                                },
+                            );
+                        });
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&manga_name)
+                                    .font(ui_theme::font_medium(13.5))
+                                    .color(pal.primary),
+                            )
+                            .truncate(),
+                        );
+                        ui.add_space(8.0);
+                        if let Some(mut link) = self.tracking.links.get(&manga_name).cloned() {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!(
+                                        "{} · {}",
+                                        link.service.label(),
+                                        link.title
+                                    ))
+                                    .font(ui_theme::font_regular(13.0))
+                                    .color(pal.on_surface_variant),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(8.0);
+                            ui.label(
+                                egui::RichText::new(crate::i18n::t("Durum"))
+                                    .font(ui_theme::font_medium(13.0))
+                                    .color(pal.on_surface),
+                            );
+                            ui.horizontal_wrapped(|ui| {
+                                for status in crate::tracking::TrackStatus::ALL {
+                                    if ui_theme::chip(ui, &pal, status.label(), link.status == status)
+                                        .clicked()
+                                    {
+                                        link.status = status;
+                                    }
+                                }
+                            });
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(crate::i18n::t("Okunan bölüm"))
+                                        .font(ui_theme::font_medium(13.0))
+                                        .color(pal.on_surface),
+                                );
+                                ui.add(
+                                    egui::DragValue::new(&mut link.progress)
+                                        .speed(1.0)
+                                        .clamp_range(0..=99999u32),
+                                );
+                                if let Some(total) = link.total {
+                                    ui.label(
+                                        egui::RichText::new(format!("/ {total}"))
+                                            .font(ui_theme::font_regular(12.5))
+                                            .color(pal.on_surface_variant),
+                                    );
+                                }
+                            });
+                            ui.add_space(8.0);
+                            ui.label(
+                                egui::RichText::new(crate::i18n::t("Puan"))
+                                    .font(ui_theme::font_medium(13.0))
+                                    .color(pal.on_surface),
+                            );
+                            ui.horizontal_wrapped(|ui| {
+                                if ui_theme::chip(ui, &pal, crate::i18n::t("Yok"), link.score == 0)
+                                    .clicked()
+                                {
+                                    link.score = 0;
+                                }
+                                for score in 1..=10u8 {
+                                    if ui_theme::chip(ui, &pal, &score.to_string(), link.score == score)
+                                        .clicked()
+                                    {
+                                        link.score = score;
+                                    }
+                                }
+                            });
+                            if self.tracking.links.get(&manga_name) != Some(&link) {
+                                self.tracking.links.insert(manga_name.clone(), link.clone());
+                                self.tracking.save();
+                            }
+                            ui.add_space(12.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui_theme::m3_button(
+                                    ui,
+                                    &pal,
+                                    ButtonKind::Filled,
+                                    crate::i18n::t("Şimdi eşitle"),
+                                    Some(Icon::Check),
+                                    !(self.tracking_busy || self.tracking_search_busy),
+                                )
+                                .clicked()
+                                {
+                                    self.queue_tracking_sync(ctx, &manga_name);
+                                }
+                                if ui_theme::m3_button(
+                                    ui,
+                                    &pal,
+                                    ButtonKind::Outlined,
+                                    crate::i18n::t("Takibi kaldır"),
+                                    Some(Icon::Close),
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    self.tracking.links.remove(&manga_name);
+                                    self.tracking.save();
+                                    self.tracking_message = Some(
+                                        crate::trf!(
+                                            "\"{manga_name}\" takibi kaldırıldı.",
+                                            "\"{manga_name}\" untracked."
+                                        )
+                                        .to_string(),
+                                    );
+                                    self.tracking_error = None;
+                                }
+                                if ui_theme::m3_button(
+                                    ui,
+                                    &pal,
+                                    ButtonKind::Text,
+                                    crate::i18n::t("Kapat"),
+                                    None,
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    close = true;
+                                }
+                            });
+                        } else {
+                            self.tracking_connect_controls(ui, ctx, &pal);
+                            ui.add_space(8.0);
+                            ui_theme::divider(ui, &pal);
+                            ui.add_space(8.0);
+                            let service = self.tracking_service;
+                            let connected = !self.tracking.token(service).trim().is_empty();
+                            if !connected {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(crate::trf!(
+                                            "{} hesabına bağlanmadan manga arayamazsınız.",
+                                            "Connect to {} to search for manga.",
+                                            service.label()
+                                        ))
+                                        .font(ui_theme::font_regular(12.5))
+                                        .color(pal.on_surface_variant),
+                                    )
+                                    .wrap(),
+                                );
+                            } else {
+                                ui.label(
+                                    egui::RichText::new(crate::trf!(
+                                        "{} üzerinde manga ara",
+                                        "Search manga on {}",
+                                        service.label()
+                                    ))
+                                    .font(ui_theme::font_medium(13.0))
+                                    .color(pal.on_surface),
+                                );
+                                ui.add_space(4.0);
+                                let mut search_now = false;
+                                ui.horizontal(|ui| {
+                                    let edit_w = (ui.available_width() - 86.0).max(120.0);
+                                    let resp = ui.add_sized(
+                                        [edit_w, 32.0],
+                                        egui::TextEdit::singleline(&mut self.tracking_query)
+                                            .font(ui_theme::font_regular(13.0))
+                                            .text_color(pal.on_surface)
+                                            .hint_text(crate::i18n::t("Manga adı")),
+                                    );
+                                    if resp.lost_focus()
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                    {
+                                        search_now = true;
+                                    }
+                                    if ui
+                                        .add_enabled_ui(
+                                            !(self.tracking_busy || self.tracking_search_busy),
+                                            |ui| {
+                                                ui_theme::m3_button(
+                                                    ui,
+                                                    &pal,
+                                                    ButtonKind::Filled,
+                                                    crate::i18n::t("Ara"),
+                                                    Some(Icon::Search),
+                                                    true,
+                                                )
+                                            },
+                                        )
+                                        .inner
+                                        .clicked()
+                                    {
+                                        search_now = true;
+                                    }
+                                });
+                                if search_now {
+                                    self.start_tracking_search(ctx);
+                                }
+                                if self.tracking_search_busy {
+                                    ui.horizontal(|ui| {
+                                        ui.spinner();
+                                        ui.label(crate::i18n::t("Aranıyor..."));
+                                    });
+                                }
+                                if !self.tracking_results.is_empty() {
+                                    ui.add_space(6.0);
+                                    let mut attach: Option<crate::tracking::TrackSearchResult> =
+                                        None;
+                                    let results = self.tracking_results.clone();
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("tracking_results")
+                                        .max_height(240.0)
+                                        .show(ui, |ui| {
+                                            for result in &results {
+                                                egui::Frame::none()
+                                                    .fill(pal.surface_container)
+                                                    .rounding(egui::Rounding::same(10.0))
+                                                    .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+                                                    .show(ui, |ui| {
+                                                        ui.horizontal(|ui| {
+                                                            ui.vertical(|ui| {
+                                                                ui.add(
+                                                                    egui::Label::new(
+                                                                        egui::RichText::new(&result.title)
+                                                                            .font(ui_theme::font_medium(13.5))
+                                                                            .color(pal.on_surface),
+                                                                    )
+                                                                    .truncate(),
+                                                                );
+                                                                if let Some(chapters) = result.chapters {
+                                                                    ui.label(
+                                                                        egui::RichText::new(crate::trf!(
+                                                                            "{} bölüm",
+                                                                            "{} chapters",
+                                                                            chapters
+                                                                        ))
+                                                                        .font(ui_theme::font_regular(11.5))
+                                                                        .color(pal.on_surface_variant),
+                                                                    );
+                                                                }
+                                                            });
+                                                            ui.with_layout(
+                                                                egui::Layout::right_to_left(
+                                                                    egui::Align::Center,
+                                                                ),
+                                                                |ui| {
+                                                                    if ui_theme::m3_button(
+                                                                        ui,
+                                                                        &pal,
+                                                                        ButtonKind::Tonal,
+                                                                        crate::i18n::t("Bağla"),
+                                                                        Some(Icon::Plus),
+                                                                        true,
+                                                                    )
+                                                                    .clicked()
+                                                                    {
+                                                                        attach = Some(result.clone());
+                                                                    }
+                                                                },
+                                                            );
+                                                        });
+                                                    });
+                                                ui.add_space(6.0);
+                                            }
+                                        });
+                                    if let Some(result) = attach {
+                                        let read = self.tracking_read_chapters(manga_idx);
+                                        let status = if result
+                                            .chapters
+                                            .is_some_and(|total| total > 0 && read >= total)
+                                        {
+                                            crate::tracking::TrackStatus::Completed
+                                        } else {
+                                            crate::tracking::TrackStatus::Reading
+                                        };
+                                        let link = crate::tracking::TrackLink {
+                                            service: result.service,
+                                            remote_id: result.remote_id,
+                                            title: result.title,
+                                            total: result.chapters,
+                                            status,
+                                            progress: read,
+                                            score: 0,
+                                        };
+                                        self.tracking.links.insert(manga_name.clone(), link);
+                                        self.tracking.save();
+                                        self.tracking_results.clear();
+                                        self.tracking_query.clear();
+                                        self.tracking_message = Some(
+                                            crate::trf!(
+                                                "\"{manga_name}\" takibe alındı.",
+                                                "\"{manga_name}\" is now tracked."
+                                            )
+                                            .to_string(),
+                                        );
+                                        self.tracking_error = None;
+                                        self.queue_tracking_sync(ctx, &manga_name);
+                                    }
+                                }
+                            }
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui_theme::m3_button(
+                                            ui,
+                                            &pal,
+                                            ButtonKind::Tonal,
+                                            crate::i18n::t("Kapat"),
+                                            None,
+                                            true,
+                                        )
+                                        .clicked()
+                                        {
+                                            close = true;
+                                        }
+                                    },
+                                );
+                            });
+                        }
+                        if let Some(message) = &self.tracking_message {
+                            ui.add_space(8.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(message)
+                                        .font(ui_theme::font_medium(12.5))
+                                        .color(pal.primary),
+                                )
+                                .wrap(),
+                            );
+                        }
+                        if let Some(error) = &self.tracking_error {
+                            ui.add_space(8.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(error)
+                                        .font(ui_theme::font_regular(12.5))
+                                        .color(pal.error),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    });
+            });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
+        if close {
+            self.tracking_dialog_manga = None;
+            self.tracking_search_gen += 1;
+            self.tracking_search_busy = false;
+            self.tracking_results.clear();
+            self.tracking_error = None;
+            self.tracking_message = None;
+        }
+    }
+
     fn browse_source_screen(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let pal = self.pal();
         let Some(source_idx) = self.online_source.filter(|&i| i < self.online_sources.len()) else {
@@ -8781,11 +9953,17 @@ impl ReaderApp {
         let title = display_source_name(&source.name);
         let is_apk = matches!(source.kind, OnlineSourceKind::Apk { .. });
         let mut reload_view = false;
+        if self.webview_busy {
+            ui.label(desktop::tr("WebView işlemi sürüyor…", "WebView operation in progress…"));
+        } else if let Some(message) = &self.webview_message {
+            ui.label(message);
+        }
         if pal.desktop {
             self.desktop_source(ui, ctx, &pal, &title);
             return;
         }
         let back = screen_top_bar(ui, &pal, &title, true, |ui| {
+            self.webview_button(ui, ctx, &pal, true);
             if ui_theme::icon_button(ui, &pal, Icon::Refresh, crate::i18n::t("Yenile")).clicked() {
                 reload_view = true;
             }
@@ -8810,13 +9988,7 @@ impl ReaderApp {
             return;
         }
         if reload_view {
-            match self.browse_view {
-                BrowseView::Search if !self.online_query.trim().is_empty() => {
-                    self.start_online_search(ctx);
-                }
-                BrowseView::Latest => self.request_suggestions(ctx, SuggestKind::Latest, 1, true),
-                _ => self.request_suggestions(ctx, SuggestKind::Popular, 1, true),
-            }
+            self.reload_source(ctx);
         }
         ui.add_space(2.0);
         let mut search_now = false;
@@ -9027,18 +10199,13 @@ impl ReaderApp {
                         .wrap(),
                     );
                     ui.add_space(12.0);
-                    if ui_theme::m3_button(
-                        ui,
-                        pal,
-                        ButtonKind::Tonal,
-                        crate::i18n::t("Tekrar dene"),
-                        Some(Icon::Refresh),
-                        true,
-                    )
-                    .clicked()
-                    {
-                        retry = true;
-                    }
+                    ui.horizontal_wrapped(|ui| {
+                        retry = ui_theme::m3_button(
+                            ui, pal, ButtonKind::Tonal, crate::i18n::t("Tekrar dene"),
+                            Some(Icon::Refresh), true,
+                        ).clicked();
+                        self.webview_button(ui, ctx, pal, false);
+                    });
                 });
             } else {
                 self.empty_state(
@@ -10683,6 +11850,7 @@ impl ReaderApp {
                     });
                 });
                 ui.add_space(10.0);
+                self.webview_settings(ui, ctx, &pal);
                 settings_section_label(ui, &pal, crate::i18n::t("İçerik"));
                 settings_card(ui, &pal, |ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -10929,6 +12097,11 @@ impl ReaderApp {
                             }
                         }
                     });
+                });
+                ui.add_space(10.0);
+                settings_section_label(ui, &pal, crate::i18n::t("Yedekleme"));
+                settings_card(ui, &pal, |ui| {
+                    self.backup_settings(ui, ctx, &pal);
                 });
                 ui.add_space(18.0);
             });
@@ -11370,6 +12543,7 @@ impl ReaderApp {
 
     fn reader_pages_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut nav = 0;
+        let mut center_toggle = false;
         let avail = ui.available_size();
         if self.reading_mode == ReadingMode::Webtoon {
             let pal = Palette::mikeyomi_dark();
@@ -11640,13 +12814,13 @@ impl ReaderApp {
                 let previous_focus = self.webtoon_focus;
                 self.webtoon_focus = focus;
                 if focus != previous_focus {
-                    self.record_webtoon_progress(focus);
+                    self.record_webtoon_progress(ctx, focus);
                 }
             }
             if let Some(target) = jump_ready {
                 self.webtoon_scroll_to = None;
                 self.webtoon_focus = target;
-                self.record_webtoon_progress(target);
+                self.record_webtoon_progress(ctx, target);
                 ctx.request_repaint();
             }
             for page in request_pages {
@@ -11728,6 +12902,9 @@ impl ReaderApp {
                 };
                 reader_status_overlay(ui, &pal, &text, color);
             }
+            if center_tap_in_area(ctx, ui.max_rect()) {
+                self.reader_bars_hidden = !self.reader_bars_hidden;
+            }
             return;
         }
         let reverse = self.reading_mode == ReadingMode::Rtl;
@@ -11765,7 +12942,9 @@ impl ReaderApp {
                         ui.vertical_centered(|ui| {
                             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::click());
                             ui.painter().image(texture_id, rect, uv, egui::Color32::WHITE);
-                            nav |= click_zones(ui, rect, reverse);
+                            let (delta, toggle) = click_zones(ui, rect, reverse);
+                            nav |= delta;
+                            center_toggle |= toggle;
                         });
                     });
             } else {
@@ -11777,7 +12956,9 @@ impl ReaderApp {
                 );
                 let rect = egui::Rect::from_min_size(pos, size);
                 ui.painter().image(texture_id, rect, uv, egui::Color32::WHITE);
-                nav |= click_zones(ui, rect, reverse);
+                let (delta, toggle) = click_zones(ui, rect, reverse);
+                nav |= delta;
+                center_toggle |= toggle;
             }
         } else {
             let pal = Palette::mikeyomi_dark();
@@ -11823,6 +13004,10 @@ impl ReaderApp {
                     }
                 }
             }
+        }
+        if center_toggle {
+            self.reader_bars_hidden = !self.reader_bars_hidden;
+            ctx.request_repaint();
         }
         let ctx2 = ui.ctx().clone();
         if nav < 0 {
@@ -13114,7 +14299,23 @@ fn format_ago(now_ms_value: u64, at_ms: u64) -> String {
     }
 }
 
-fn click_zones(ui: &mut egui::Ui, rect: egui::Rect, reverse: bool) -> i32 {
+fn center_tap_in_area(ctx: &egui::Context, area: egui::Rect) -> bool {
+    ctx.input(|i| {
+        if !i.pointer.any_released() {
+            return false;
+        }
+        let (Some(pos), Some(origin)) = (i.pointer.interact_pos(), i.pointer.press_origin())
+        else {
+            return false;
+        };
+        origin.distance(pos) <= 10.0
+            && area.contains(pos)
+            && pos.x > area.left() + area.width() * 0.25
+            && pos.x < area.right() - area.width() * 0.25
+    })
+}
+
+fn click_zones(ui: &mut egui::Ui, rect: egui::Rect, reverse: bool) -> (i32, bool) {
     let mut nav = 0;
     let left = egui::Rect::from_min_max(
         rect.min,
@@ -13124,8 +14325,13 @@ fn click_zones(ui: &mut egui::Ui, rect: egui::Rect, reverse: bool) -> i32 {
         egui::pos2(rect.right() - rect.width() * 0.28, rect.min.y),
         rect.max,
     );
+    let center = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + rect.width() * 0.28, rect.top()),
+        egui::pos2(rect.right() - rect.width() * 0.28, rect.bottom()),
+    );
     let left_response = ui.interact(left, ui.id().with("prev_zone"), egui::Sense::click());
     let right_response = ui.interact(right, ui.id().with("next_zone"), egui::Sense::click());
+    let center_response = ui.interact(center, ui.id().with("center_chrome_zone"), egui::Sense::click());
     if left_response.hovered() || right_response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -13135,7 +14341,7 @@ fn click_zones(ui: &mut egui::Ui, rect: egui::Rect, reverse: bool) -> i32 {
     if right_response.clicked() {
         nav = if reverse { -1 } else { 1 };
     }
-    nav
+    (nav, center_response.clicked())
 }
 
 /// Resizes a cover to at most 240x360 and returns raw RGBA (decoding happens on background
@@ -13808,6 +15014,7 @@ impl eframe::App for ReaderApp {
             self.translation_errors.clear();
         }
         if !self.reader_open {
+            self.reader_bars_hidden = false;
             self.page_picker_open = false;
             self.webtoon_scroll_to = None;
         }
@@ -13827,6 +15034,7 @@ impl eframe::App for ReaderApp {
         if self.selected_manga.is_none() {
             self.batch_dialog = None;
             self.batch_confirm = None;
+            self.tracking_dialog_manga = None;
         }
         let download_confirm_visible = (self.tab == Tab::More
             && self.more_page == MorePage::Downloads)
@@ -13853,10 +15061,15 @@ impl eframe::App for ReaderApp {
         }
         if self.reader_open {
             if !captcha_active && !self.page_picker_open && !translation_dialog_open {
-                self.handle_keys(ctx);
+                if ctx.input(|i| i.key_pressed(egui::Key::H)) {
+                    self.reader_bars_hidden = !self.reader_bars_hidden;
+                } else {
+                    self.handle_keys(ctx);
+                }
             }
             if self.reader_open {
                 let reader_pal = if self.settings.desktop { desktop::reader_palette(&self.settings) } else { Palette::mikeyomi_dark() };
+                if !self.reader_bars_hidden {
                 egui::TopBottomPanel::top("reader_top")
                     .exact_height(54.0)
                     .frame(
@@ -13899,6 +15112,7 @@ impl eframe::App for ReaderApp {
                             self.reader_bottom_bar_ui(ui, ctx);
                         }
                     });
+                }
                 egui::CentralPanel::default()
                     .frame(
                         egui::Frame::none()
@@ -14005,6 +15219,8 @@ impl eframe::App for ReaderApp {
                 pal.on_surface_variant,
             );
         }
+        self.process_backup_request(ctx);
+        self.tracking_dialog(ctx);
         self.captcha.ui(ctx);
         self.local_picker_ui(ctx);
         trim_covers(&mut self.cover_textures, ctx.cumulative_pass_nr());
@@ -14050,6 +15266,7 @@ mod tests {
                 jar: PathBuf::from("test.jar"),
                 pkg: pkg.to_string(),
                 index: 0,
+                base_url: String::new(),
             }
         } else {
             OnlineSourceKind::Script(ScriptExtension {

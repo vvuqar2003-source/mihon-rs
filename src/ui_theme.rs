@@ -597,6 +597,7 @@ pub enum Icon {
     Back,
     ArrowRight,
     Refresh,
+    Globe,
     Sort,
     Filter,
     Favorite,
@@ -695,6 +696,15 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         Icon::ArrowRight => {
             line(&[(5.0, 12.0), (19.0, 12.0)]);
             line(&[(12.8, 5.8), (19.0, 12.0), (12.8, 18.2)]);
+        }
+        Icon::Globe => {
+            painter.circle_stroke(center, 9.0 * scale, stroke);
+            line(&[(3.0, 12.0), (21.0, 12.0)]);
+            let meridian = (0..=32).map(|i| {
+                let angle = i as f32 * std::f32::consts::TAU / 32.0;
+                p(12.0 + 4.0 * angle.cos(), 12.0 + 9.0 * angle.sin())
+            }).collect();
+            painter.add(egui::Shape::line(meridian, stroke));
         }
         Icon::Refresh => {
             let arc = |from: f32, to: f32| {

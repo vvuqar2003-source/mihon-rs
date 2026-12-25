@@ -142,6 +142,77 @@ enum CallError {
     Transport(String),
 }
 
+/// Keep the interactive browser independent of the serialized worker pipe and idle timer.
+pub fn webview(action: &str, source: &str, url: &str) -> Result<(), String> {
+    let bridge = find_bridge_dir()?;
+    let classes = bridge.join("suwayomi-classes");
+    let jar = bridge.join("suwayomi/Suwayomi-Server-v2.4.2373.jar");
+    if !classes.is_dir() || !jar.is_file() {
+        return Err("Open in WebView requires the Suwayomi bridge".into());
+    }
+    let data = crate::app_paths::data_dir().ok_or("Missing application data directory")?;
+    let classpath = std::env::join_paths([classes, jar]).map_err(|e| e.to_string())?;
+    let mut command = Command::new(find_java(&bridge)?);
+    command
+        .env("MIKEYOMI_DATA_DIR", data)
+        .arg("-Dfile.encoding=UTF-8")
+        .arg("-cp")
+        .arg(classpath)
+        .arg("mikeyomibridge.WebViewSession")
+        .arg(action);
+    if action != "clear-all" {
+        command.arg(source);
+    }
+    if action == "open" {
+        command.arg(url);
+    }
+    let seed = if action == "open" {
+        let mut slot = worker_slot()
+            .lock()
+            .map_err(|_| "Java bridge lock poisoned")?;
+        slot.as_mut()
+            .and_then(|worker| worker.call("webview-seed", json!({"url": url})).ok())
+    } else {
+        None
+    };
+    let mut helper = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    if let Some(seed) = seed {
+        if let Some(mut stdin) = helper.stdin.take() {
+            serde_json::to_writer(&mut stdin, &seed).map_err(|e| e.to_string())?;
+        }
+    }
+    let output = helper.wait_with_output().map_err(|e| e.to_string())?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if std::env::var_os("MIKEYOMI_BRIDGE_LOG").is_some() {
+        eprint!("{stderr}");
+    }
+    if !output.status.success() {
+        return Err(stderr
+            .lines()
+            .find(|line| line.contains("Exception"))
+            .unwrap_or("WebView operation failed")
+            .to_owned());
+    }
+    let mut slot = worker_slot()
+        .lock()
+        .map_err(|_| "Java bridge lock poisoned")?;
+    if let Some(worker) = slot.as_mut() {
+        if let Err(error) = worker.call("reload-webview", json!({})) {
+            *slot = None;
+            if let CallError::Command(message) = error {
+                return Err(message);
+            }
+            // A dead worker will load the new snapshot on the next request.
+        }
+    }
+    Ok(())
+}
+
 impl Worker {
     fn spawn() -> Result<Self, String> {
         let bridge_dir = find_bridge_dir()?;
@@ -176,6 +247,9 @@ impl Worker {
             )
         };
         let mut command = Command::new(&java);
+        if let Some(data) = crate::app_paths::data_dir() {
+            command.env("MIKEYOMI_DATA_DIR", data);
+        }
         // Lean JVM settings: the Suwayomi runtime + extensions do not need a big heap, and the
         // default ergonomics committed 300+ MB of private memory. Serial GC, a small fixed heap,
         // C1-only JIT and small code cache/metaspace keep the worker around 50-80 MB.

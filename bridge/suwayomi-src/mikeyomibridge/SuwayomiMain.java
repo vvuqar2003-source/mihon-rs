@@ -147,6 +147,7 @@ public final class SuwayomiMain {
             System.setErr(new PrintStream(
                     new FileOutputStream(FileDescriptor.err), true, StandardCharsets.UTF_8));
             if (args.length == 1 && (args[0].equals("--server") || args[0].equals("serve"))) {
+                WebViewSession.reload();
                 runServer();
                 System.exit(0);
                 return;
@@ -456,6 +457,18 @@ public final class SuwayomiMain {
                 String command = field(request, "cmd");
                 String result;
                 switch (command) {
+                    case "webview-seed":
+                        NetworkHelper network = runtimeReady
+                                ? org.koin.java.KoinJavaComponent.get(NetworkHelper.class) : null;
+                        result = runtimeReady
+                                ? WebViewSession.browserSeed(HttpUrl.get(field(request, "url")),
+                                        network.getCookieStore().getStoredCookies())
+                                : "[]";
+                        break;
+                    case "reload-webview":
+                        WebViewSession.reload();
+                        result = "true";
+                        break;
                     case "ping":
                         result = "{\"pong\":true}";
                         break;
