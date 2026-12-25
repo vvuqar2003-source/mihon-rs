@@ -6916,7 +6916,11 @@ impl ReaderApp {
             return;
         }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.reader_open = false;
+            if self.desktop.reader_settings_open {
+                self.desktop.reader_settings_open = false;
+            } else {
+                self.reader_open = false;
+            }
             return;
         }
         let (next_ch, prev_ch) = ctx.input(|i| {
@@ -13712,28 +13716,33 @@ impl ReaderApp {
             #[cfg(translation)]
             let mut webtoon_zoom_active = false;
             #[cfg(translation)]
-            if let Some((number, rect, id, image)) = zoom_page {
-                if let Some(dir) = self.zoom.show(
-                    ui,
-                    zoom_view,
-                    rect,
-                    id,
-                    &image,
-                    &self.settings.zoom,
-                    false,
-                    number,
-                    self.settings.reduce_motion,
-                ) {
-                    webtoon_zoom_active = true;
-                    if dir != 0 {
-                        self.zoom_turn(ctx, number, dir);
-                        return;
+            if !self.desktop.reader_settings_open {
+                if let Some((number, rect, id, image)) = zoom_page {
+                    if let Some(dir) = self.zoom.show(
+                        ui,
+                        zoom_view,
+                        rect,
+                        id,
+                        &image,
+                        &self.settings.zoom,
+                        false,
+                        number,
+                        self.settings.reduce_motion,
+                    ) {
+                        webtoon_zoom_active = true;
+                        if dir != 0 {
+                            self.zoom_turn(ctx, number, dir);
+                            return;
+                        }
                     }
                 }
             }
             #[cfg(not(translation))]
             let webtoon_zoom_active = false;
-            if !webtoon_zoom_active && center_tap_in_area(ctx, ui.max_rect()) {
+            if !self.desktop.reader_settings_open
+                && !webtoon_zoom_active
+                && center_tap_in_area(ctx, ui.max_rect())
+            {
                 self.reader_bars_hidden = !self.reader_bars_hidden;
             }
             return;
@@ -13776,26 +13785,30 @@ impl ReaderApp {
                             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::click());
                             ui.painter().image(texture_id, rect, uv, egui::Color32::WHITE);
                             #[cfg(translation)]
-                            if let Some(page) = self.current.as_ref() {
-                                zoom_action = self.zoom.show(
-                                    ui,
-                                    zoom_view,
-                                    rect,
-                                    page.texture.id(),
-                                    &page.source,
-                                    &self.settings.zoom,
-                                    reverse,
-                                    self.page,
-                                    self.settings.reduce_motion,
-                                );
+                            if !self.desktop.reader_settings_open {
+                                if let Some(page) = self.current.as_ref() {
+                                    zoom_action = self.zoom.show(
+                                        ui,
+                                        zoom_view,
+                                        rect,
+                                        page.texture.id(),
+                                        &page.source,
+                                        &self.settings.zoom,
+                                        reverse,
+                                        self.page,
+                                        self.settings.reduce_motion,
+                                    );
+                                }
                             }
                             #[cfg(translation)]
                             if zoom_action.is_some() {
                                 return;
                             }
-                            let (delta, toggle) = click_zones(ui, rect, reverse);
-                            nav |= delta;
-                            center_toggle |= toggle;
+                            if !self.desktop.reader_settings_open {
+                                let (delta, toggle) = click_zones(ui, rect, reverse);
+                                nav |= delta;
+                                center_toggle |= toggle;
+                            }
                         });
                     });
             } else {
@@ -13808,27 +13821,29 @@ impl ReaderApp {
                 let rect = egui::Rect::from_min_size(pos, size);
                 ui.painter().image(texture_id, rect, uv, egui::Color32::WHITE);
                 #[cfg(translation)]
-                if let Some(page) = self.current.as_ref() {
-                    zoom_action = self.zoom.show(
-                        ui,
-                        zoom_view,
-                        rect,
-                        page.texture.id(),
-                        &page.source,
-                        &self.settings.zoom,
-                        reverse,
-                        self.page,
-                        self.settings.reduce_motion,
-                    );
+                if !self.desktop.reader_settings_open {
+                    if let Some(page) = self.current.as_ref() {
+                        zoom_action = self.zoom.show(
+                            ui,
+                            zoom_view,
+                            rect,
+                            page.texture.id(),
+                            &page.source,
+                            &self.settings.zoom,
+                            reverse,
+                            self.page,
+                            self.settings.reduce_motion,
+                        );
+                    }
                 }
                 #[cfg(translation)]
-                if zoom_action.is_none() {
+                if zoom_action.is_none() && !self.desktop.reader_settings_open {
                     let (delta, toggle) = click_zones(ui, rect, reverse);
                     nav |= delta;
                     center_toggle |= toggle;
                 }
                 #[cfg(not(translation))]
-                {
+                if !self.desktop.reader_settings_open {
                     let (delta, toggle) = click_zones(ui, rect, reverse);
                     nav |= delta;
                     center_toggle |= toggle;
@@ -15903,6 +15918,7 @@ impl eframe::App for ReaderApp {
         if !self.reader_open {
             #[cfg(translation)]
             self.zoom.close();
+            self.desktop.reader_settings_open = false;
             self.reader_bars_hidden = false;
             self.page_picker_open = false;
             self.webtoon_scroll_to = None;
@@ -15952,6 +15968,9 @@ impl eframe::App for ReaderApp {
             if !captcha_active && !self.page_picker_open && !translation_dialog_open {
                 if ctx.input(|i| i.key_pressed(egui::Key::H)) {
                     self.reader_bars_hidden = !self.reader_bars_hidden;
+                    if self.reader_bars_hidden {
+                        self.desktop.reader_settings_open = false;
+                    }
                 } else {
                     self.handle_keys(ctx);
                 }
@@ -16009,6 +16028,9 @@ impl eframe::App for ReaderApp {
                             .inner_margin(egui::Margin::same(0.0)),
                     )
                     .show(ctx, |ui| self.reader_pages_ui(ui, ctx));
+                if self.reader_open && self.settings.desktop && !self.reader_bars_hidden {
+                    self.desktop_reader_mini_settings(ctx, &reader_pal);
+                }
             }
             if self.reader_open && self.page_picker_open {
                 self.page_picker_dialog(ctx, &Palette::mikeyomi_dark());

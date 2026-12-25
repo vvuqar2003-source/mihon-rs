@@ -37,6 +37,7 @@ pub(super) struct Desktop {
     reset_packages: bool,
     repo_filter: addons::filters::RepoFilter,
     pub adding_repo: bool,
+    pub reader_settings_open: bool,
 }
 
 #[derive(Default)]
