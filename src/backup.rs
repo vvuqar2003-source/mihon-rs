@@ -11,12 +11,13 @@ pub const FORMAT: &str = "mikeyomi.backup.v1";
 
 /// Persisted state files included in a backup. Downloads, extensions and translation caches
 /// stay on the device because they can be large and are not portable between machines.
-pub const BACKUP_FILES: [&str; 8] = [
+pub const BACKUP_FILES: [&str; 9] = [
     "settings.tsv",
     "library.tsv",
     "library_hidden.tsv",
     "progress.tsv",
     "history_meta.tsv",
+    "remote_chapters.tsv",
     "local_paths.tsv",
     "repos.tsv",
     "tracking.json",
@@ -93,7 +94,8 @@ fn unique_suffix() -> u128 {
         .map_or(0, |duration| duration.as_nanos())
 }
 
-fn atomic_write(path: &Path, contents: &str) -> Result<(), String> {
+/// Atomically replaces `path` with raw bytes (used for backups and `.tachibk` exports).
+pub fn write_bytes_atomic(path: &Path, contents: &[u8]) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| format!("missing parent folder: {}", path.display()))?;
@@ -128,6 +130,10 @@ fn atomic_write(path: &Path, contents: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+fn atomic_write(path: &Path, contents: &str) -> Result<(), String> {
+    write_bytes_atomic(path, contents.as_bytes())
 }
 
 /// Writes all known persisted files into a timestamped JSON backup inside `dest_dir`.
@@ -229,7 +235,9 @@ pub fn timestamp_filename() -> String {
 }
 
 fn is_backup_file(name: &str) -> bool {
-    name.starts_with("mikeyomi-backup-") && name.ends_with(".json")
+    let lower = name.to_ascii_lowercase();
+    (name.starts_with("mikeyomi-backup-") && lower.ends_with(".json"))
+        || lower.ends_with(".tachibk")
 }
 
 /// Newest backup JSON in `dir`, if any.

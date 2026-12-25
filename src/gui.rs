@@ -296,6 +296,71 @@ fn history_meta_text(meta: &HashMap<String, HistoryManga>) -> String {
     out
 }
 
+/// Chapter metadata remembered from fetched chapter lists or imported phone backups so a
+/// Mihon/Tachiyomi export can include real chapter URLs even if the manga is not open.
+#[derive(Clone, Debug)]
+struct RemoteChapter {
+    url: String,
+    name: String,
+    volume: Option<String>,
+    number: Option<String>,
+    number_value: f64,
+}
+
+fn remote_chapters_path() -> Option<PathBuf> {
+    progress_path().map(|path| path.with_file_name("remote_chapters.tsv"))
+}
+
+fn load_remote_chapters() -> HashMap<String, Vec<RemoteChapter>> {
+    let mut out: HashMap<String, Vec<RemoteChapter>> = HashMap::new();
+    let Some(path) = remote_chapters_path() else {
+        return out;
+    };
+    let Ok(text) = fs::read_to_string(path) else {
+        return out;
+    };
+    for line in text.lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() < 6 || parts[0].is_empty() || parts[1].is_empty() || parts[2].is_empty() {
+            continue;
+        }
+        let opt = |index: usize| (!parts[index].is_empty()).then(|| parts[index].to_string());
+        out.entry(parts[0].to_string())
+            .or_default()
+            .push(RemoteChapter {
+                url: parts[1].to_string(),
+                name: parts[2].to_string(),
+                volume: opt(3),
+                number: opt(4),
+                number_value: parts[5].parse().unwrap_or(-1.0),
+            });
+    }
+    out
+}
+
+fn save_remote_chapters(cache: &HashMap<String, Vec<RemoteChapter>>) {
+    let Some(path) = remote_chapters_path() else {
+        return;
+    };
+    let mut out = String::new();
+    for (manga, chapters) in cache {
+        for chapter in chapters {
+            out.push_str(&format!(
+                "{}\t{}\t{}\t{}\t{}\t{}\n",
+                clean_tsv_field(manga),
+                clean_tsv_field(&chapter.url),
+                clean_tsv_field(&chapter.name),
+                clean_tsv_field(chapter.volume.as_deref().unwrap_or("")),
+                clean_tsv_field(chapter.number.as_deref().unwrap_or("")),
+                chapter.number_value
+            ));
+        }
+    }
+    if let Err(error) = storage::replace(&path, &out) {
+        eprintln!("Cannot save {}: {error}", path.display());
+    }
+}
+
 /// Persisted entry of an online manga added to the library ("Kütüphaneye ekle").
 #[derive(Clone)]
 struct LibraryManga {
@@ -1003,7 +1068,21 @@ enum HistoryDelete {
 #[derive(Clone)]
 enum BackupRequest {
     Create,
+    CreateTachibk,
     Restore(PathBuf),
+    ImportTachibk(PathBuf),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BackupFormat {
+    Mikeyomi,
+    Tachibk,
+}
+
+#[derive(Clone)]
+enum BackupConfirm {
+    RestoreMikeyomi(PathBuf),
+    ImportTachibk(PathBuf),
 }
 
 struct CoverBitmap {
@@ -1235,6 +1314,7 @@ struct ReaderApp {
     library_error: Option<String>,
     progress: Progress,
     history_meta: HashMap<String, HistoryManga>,
+    remote_chapters: HashMap<String, Vec<RemoteChapter>>,
     history_confirm: Option<HistoryDelete>,
     history_error: Option<String>,
     pending_history_open: Option<(usize, String, usize)>,
@@ -1281,6 +1361,8 @@ struct ReaderApp {
     script_exts: Vec<ScriptExtension>,
     online_sources: Vec<OnlineSource>,
     apk_sources: HashMap<String, Result<Vec<ApkSource>, String>>,
+    /// Mihon/Tachiyomi numeric source id -> Mikeyomi online source id (`apk:pkg:index`).
+    apk_source_num_to_online: HashMap<i64, String>,
     apk_listing: HashSet<String>,
     online_source: Option<usize>,
     online_query: String,
@@ -1389,10 +1471,11 @@ struct ReaderApp {
     tracking_results: Vec<crate::tracking::TrackSearchResult>,
     tracking_search_gen: u64,
     backup_dir: String,
+    backup_format: BackupFormat,
     backup_file: String,
     backup_message: Option<String>,
     backup_error: Option<String>,
-    backup_confirm: Option<PathBuf>,
+    backup_confirm: Option<BackupConfirm>,
     backup_request: Option<BackupRequest>,
 }
 
@@ -1475,6 +1558,7 @@ impl ReaderApp {
             library_error: None,
             progress: Progress::load(),
             history_meta: load_history_meta(),
+            remote_chapters: load_remote_chapters(),
             history_confirm: None,
             history_error: None,
             pending_history_open: None,
@@ -1519,6 +1603,7 @@ impl ReaderApp {
             script_exts: script::load_script_extensions(),
             online_sources: Vec::new(),
             apk_sources,
+            apk_source_num_to_online: HashMap::new(),
             apk_listing: HashSet::new(),
             online_source: None,
             online_query: String::new(),
@@ -1616,6 +1701,7 @@ impl ReaderApp {
             tracking_results: Vec::new(),
             tracking_search_gen: 0,
             backup_dir: default_backup_dir().to_string_lossy().into_owned(),
+            backup_format: BackupFormat::Mikeyomi,
             backup_file: String::new(),
             backup_message: None,
             backup_error: None,
@@ -1629,7 +1715,22 @@ impl ReaderApp {
         if !app.folder.unavailable { app.rescan_downloads(); }
         app.reload_library();
         app.rebuild_online_sources();
-        // Debug/testing hook (used by offscreen smoke tests and UI screenshots).
+        // Debug/testing hooks (used by offscreen smoke tests and UI screenshots).
+        if let Ok(path) = std::env::var("MIKEYOMI_TEST_IMPORT_TACHIBK") {
+            match app.import_tachibk_backup(&cc.egui_ctx, std::path::Path::new(&path)) {
+                Ok(message) => eprintln!("[tachibk-import] {message}"),
+                Err(error) => eprintln!("[tachibk-import] ERROR: {error}"),
+            }
+        }
+        if let Ok(dir) = std::env::var("MIKEYOMI_TEST_BACKUP_DIR") {
+            app.backup_dir = dir;
+        }
+        if std::env::var_os("MIKEYOMI_TEST_EXPORT_TACHIBK").is_some() {
+            match app.write_tachibk_backup() {
+                Ok(path) => eprintln!("[tachibk-export] {}", path.display()),
+                Err(error) => eprintln!("[tachibk-export] ERROR: {error}"),
+            }
+        }
         if let Ok(page) = std::env::var("MIKEYOMI_TEST_PAGE") {
             match page.as_str() {
                 "settings" => {
@@ -2622,6 +2723,7 @@ impl ReaderApp {
                 kind: OnlineSourceKind::Script(ext.clone()),
             });
         }
+        let mut num_map = HashMap::new();
         for entry in &self.installed {
             let jar = extensions::installed_jar_path(entry);
             if !jar.is_file() {
@@ -2640,8 +2742,10 @@ impl ReaderApp {
                 } else {
                     source.name.clone()
                 };
+                let online_id = format!("apk:{}:{}", entry.pkg_name, source.index);
+                num_map.insert(source.id, online_id.clone());
                 list.push(OnlineSource {
-                    id: format!("apk:{}:{}", entry.pkg_name, source.index),
+                    id: online_id,
                     name: format!("{base} [APK]"),
                     lang: source.lang.clone(),
                     version: entry.version_name.clone(),
@@ -2672,6 +2776,56 @@ impl ReaderApp {
                 .iter()
                 .position(|source| source.id == id)
         });
+        self.apk_source_num_to_online = num_map;
+        self.resolve_imported_online_sources();
+    }
+
+    /// Rewrites imported Mihon/Tachiyomi library entries that referenced a numeric source id
+    /// (`tachi:<id>`) once the matching extension source becomes available.
+    fn resolve_imported_online_sources(&mut self) {
+        if self.apk_source_num_to_online.is_empty() {
+            return;
+        }
+        let mut changed = false;
+        for entry in self.online_library.values_mut() {
+            let Some(number) = entry
+                .source_id
+                .strip_prefix("tachi:")
+                .and_then(|value| value.parse::<i64>().ok())
+            else {
+                continue;
+            };
+            let Some(online_id) = self.apk_source_num_to_online.get(&number).cloned() else {
+                continue;
+            };
+            if let Some(source) = self.online_sources.iter().find(|source| source.id == online_id)
+            {
+                entry.source_label = source.name.clone();
+            }
+            entry.source_id = online_id;
+            changed = true;
+        }
+        if changed {
+            save_online_library(&self.online_library);
+        }
+        for manga in &mut self.mangas {
+            let Some(number) = manga
+                .online_source
+                .as_deref()
+                .and_then(|value| value.strip_prefix("tachi:"))
+                .and_then(|value| value.parse::<i64>().ok())
+            else {
+                continue;
+            };
+            let Some(online_id) = self.apk_source_num_to_online.get(&number).cloned() else {
+                continue;
+            };
+            if let Some(source) = self.online_sources.iter().find(|source| source.id == online_id)
+            {
+                manga.source_label = source.name.clone();
+            }
+            manga.online_source = Some(online_id);
+        }
     }
 
     fn refresh_apk_sources(&mut self, ctx: &egui::Context) {
@@ -3037,6 +3191,22 @@ impl ReaderApp {
                                 .last()
                                 .map(|chapter| chapter.name.clone())
                                 .unwrap_or_default();
+                            let cache_entries: Vec<RemoteChapter> = chapters
+                                .iter()
+                                .filter_map(|chapter| {
+                                    Some(RemoteChapter {
+                                        url: chapter.online_url.clone()?,
+                                        name: chapter.name.clone(),
+                                        volume: chapter.volume.clone(),
+                                        number: chapter.number.clone(),
+                                        number_value: chapter.number_value,
+                                    })
+                                })
+                                .collect();
+                            if !cache_entries.is_empty() {
+                                self.remote_chapters.insert(title.clone(), cache_entries);
+                                save_remote_chapters(&self.remote_chapters);
+                            }
                             if let Some(manga) = self.mangas.get_mut(manga_idx) {
                                 manga.chapter_count = total;
                                 manga.chapters = Some(chapters);

@@ -19,7 +19,7 @@ import shutil
 import tarfile
 import time
 
-VERSION = "0.3.2"
+VERSION = "0.3.3"
 NAME = "mikeyomi-linux-x64"
 SUWAYOMI_PREFIX = "Suwayomi-Server-v2.4.2373-linux-x64/jre/"
 EXEC_FILES = {"mikeyomi", "run.sh", "bridge/jre/bin/java", "bridge/jre/lib/jspawnhelper"}

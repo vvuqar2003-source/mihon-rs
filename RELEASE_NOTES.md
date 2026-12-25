@@ -1,138 +1,149 @@
-# Mikeyomi v0.3.2 - Release Notes / Sürüm Notları
+# Mikeyomi v0.3.3 - Release Notes / Sürüm Notları
 
 ## English
 
-### What's new in v0.3.2
+### What's new in v0.3.3
 
-- **Backup & restore (Classic and Desktop):** open **Settings → Backup**, choose a backup folder
-  (default `Documents\Mikeyomi Yedekleri`) and press **Create backup**. Mikeyomi writes a portable
-  timestamped `mikeyomi-backup-*.json` file containing your settings, library and online-library
-  entries, hidden-library records, reading progress, history metadata, local source paths,
-  extension repositories and tracking links/tokens. Downloads, installed extensions and translation
-  caches are intentionally excluded so backups stay small and portable. Restore any listed backup
-  (or a typed file path) after a confirmation prompt; settings, library, history and tracking are
-  reloaded immediately. Unknown file names in a backup are ignored.
-- **AniList and MyAnimeList tracking:** connect an account with an API access token in
-  **Settings → Tracking** (Classic) or **Settings → Tracking** tab (Desktop). Open any manga's
-  detail page, press **Track**, search the selected service and link the matching entry. The Track
-  dialog lets you edit status (Reading, Completed, Paused, Dropped, Planning), chapters read and a
-  0–10 score, trigger **Sync now**, or untrack. Completing a chapter advances linked progress
-  automatically (never backwards) and syncs it in the background; reaching a known chapter total
-  marks a Reading entry as Completed. Tokens and links are stored locally in `tracking.json`.
-  Note: MyAnimeList API access tokens must be renewed periodically by MyAnimeList; if sync stops,
-  reconnect with a fresh token.
-- **Distraction-free reader:** click/tap the center of the page (paged and Webtoon modes) or press
-  **H** to hide the reader's top and bottom bars; repeat to show them again. Bars reset to visible
-  whenever the reader is opened or closed.
-- **Open in WebView workaround for APK sources:** APK sources that fail to open now show a globe
-  button in the source header and an **Open in WebView** button next to **Retry**. The source opens
-  in a standalone Chromium/Edge/Chrome window; after signing in or clearing a challenge, close the
-  window and Mikeyomi syncs the session cookies and User-Agent and reloads the source. WebView
-  sessions survive the worker's idle timeout. **Settings → Cookies** clears one source's session
-  and browser profile or all sessions. The Java bridge was rebuilt with the new WebView classes.
-- **Tests:** `cargo test --locked` — 102 passed. The Java `WebViewRestartTest` passed (live reload,
-  restart, cookie path filtering, matching User-Agent, HTTP 401/403 retries and clearing).
+- **Direct phone backup import (Mihon / Tachiyomi / Tachimanga `.tachibk`):** open
+  **Settings → Backup → Restore / import phone backup**, pick a `.tachibk` file (via the file
+  picker, path field or recent-backups list) and confirm. Mikeyomi reads the gzip-compressed
+  protobuf backup and merges it into your existing profile without deleting your current library or
+  settings:
+  - Library manga entries (title, source, URL, author/artist, description, cover, chapter count).
+  - Per-chapter reading state: fully read chapters become completed; partially read chapters keep
+    their last page.
+  - Reading history dates (also used for "Continue reading" ordering).
+  - Tracking links: AniList (sync id 2) and MyAnimeList (sync id 1) status, chapters read,
+    total chapters and scores are converted to Mikeyomi's tracking format. Other trackers are
+    counted and reported as skipped.
+  - Extension repositories (stores) are added when missing.
+  - Imported entries whose Android extension source is not installed yet are kept with a temporary
+    `tachi:<numeric source id>` reference and a source label. Install the matching Keiyoushi/Mihon
+    extension from **Settings → Extensions**; as soon as its source list loads, the library entries
+    are linked automatically (their chapters then load normally).
+- **Mihon / Tachiyomi compatible backup export:** in **Settings → Backup → Backup format**, choose
+  **Mihon / Tachiyomi (.tachibk)** and create a backup. Mikeyomi writes a gzip-compressed protobuf
+  backup using Mihon's current `Backup` schema (online library manga, chapters, history, tracking
+  records, numeric APK source IDs, extension stores) that Mihon, Tachiyomi forks and Tachimanga
+  can import. Device-local library files are not portable and stay in the Mikeyomi JSON backup.
+  Chapter URLs remembered from fetched chapter lists and imported phone backups are stored in
+  `remote_chapters.tsv`, so exported chapters keep real URLs and reading state. Choose
+  **Mikeyomi (.json)** to keep the full profile backup (settings + library + repositories +
+  tracking) as before.
+- **Backup UI improvements:** file picker for selecting `.json` / `.tachibk` files, format
+  descriptions, clear confirmation dialogs for both JSON restore (replaces current data) and
+  `.tachibk` import (merges into current library), and recent-backup lists that include phone
+  backups.
+- **Verification:** `cargo test --locked` — 105 passed (including `.tachibk` roundtrip and helper
+  tests). A real Tachimanga `.tachibk` sample (13 library manga, 1,793 chapter progress entries,
+  6 sources) was imported end-to-end and exported back through the new `.tachibk` writer and
+  reader.
 
-### Previous v0.3.1 highlights included in this release
+### Previous v0.3.2 highlights included in this release
 
-- **In-app page translation on Windows and Linux** for downloaded chapters (embedded
-  `comic-translate-core`, bundled ONNX models, DirectML GPU/CPU on Windows, CPU ONNX Runtime on
-  Linux, saved translation cache, cancel/delete, batch chapter translation, circular progress).
-- **Linux translation requirements:** glibc 2.35+ and libstdc++6; bundled `models/` folder next to
-  `mikeyomi`; embedded Noto Sans fallback font.
-- **About screen:** thank-you note for Nyxalium's PR contributions and current-version labels.
+- **Backup & restore** for Mikeyomi JSON backups (settings, library, hidden records, progress,
+  history, local paths, repositories, tracking links/tokens).
+- **AniList and MyAnimeList tracking:** token connection, manga search/link, status/chapters/score
+  editing, manual sync and automatic sync when a chapter is completed.
+- **Distraction-free reader:** center tap or **H** hides/shows the reader top and bottom bars.
+- **Open in WebView workaround** for failing APK sources, with cookie/User-Agent sync and
+  per-source/all session clearing in **Settings → Cookies**.
 
-### Previous v0.3.0 highlights included in this release
+### Previous v0.3.1 / v0.3.0 highlights included in this release
 
-- Optional **Desktop layout** (sidebar navigation, responsive grids, resume carousel, grouped
-  history, dedicated reader tools and settings pages) while keeping the default Classic layout.
-- **Reading languages**, **custom download folder** with verified moves, and **Forget series** /
-  history / download cleanup including saved translation caches.
-- Extension catalog install/update/remove, cached icons and cover fallbacks, page picker in the
-  reader, and performance work.
+- In-app page translation on Windows (DirectML GPU/CPU) and Linux (CPU ONNX Runtime), with
+  bundled ONNX models, translation cache, cancel/delete and batch chapter translation; Linux
+  needs glibc 2.35+, libstdc++6 and embedded Noto Sans fallback.
+- Optional Desktop layout, reading languages, custom download folder with verified moves,
+  Forget series / history / download cleanup, extension catalog management, page picker and
+  performance improvements.
 
 ### Installation
 
 **Windows x64**
-1. Download `mikeyomi-windows-x64-0.3.2.zip` and extract the whole archive (keep `mikeyomi.exe`,
+1. Download `mikeyomi-windows-x64-0.3.3.zip` and extract the whole archive (keep `mikeyomi.exe`,
    `run.cmd`, `bridge/`, `models/`, the DLLs next to the exe and `library/` together).
 2. Run `run.cmd` (or `mikeyomi.exe`). If SmartScreen warns, choose **More info → Run anyway**.
 3. Requirements: Windows 10/11 x64. Edge, Chrome, Chromium or Brave is needed for captcha solving
    and the Open in WebView workaround.
 
 **Linux x64**
-1. Download `mikeyomi-linux-x64-0.3.2.tar.gz` and extract it (keep `models/` next to `mikeyomi`).
+1. Download `mikeyomi-linux-x64-0.3.3.tar.gz` and extract it (keep `models/` next to `mikeyomi`).
 2. Run `chmod +x run.sh mikeyomi bridge/jre/bin/java && ./run.sh`.
 3. Requirements: desktop Linux x64 (Ubuntu 22.04+ / Debian 12+ or newer, glibc 2.35+) with
    OpenGL and X11/Wayland. Translation is included and runs on CPU.
 
 ### Notes
 
-- Backup files contain settings, history and tracking tokens; keep them private. WebView session
-  files and browser profiles under the data folder also contain private session data.
-- Verify the Windows ZIP and Linux archive with the attached `-SHA256SUMS.txt` files.
-- No third-party manga extensions or user data are included.
+- Phone backups are merged, not wiped: keep your current library when importing. For a clean
+  profile use a fresh data folder before importing.
+- Backup files and `tachibk` exports can contain private library data, history and tracking
+  tokens; keep them private.
+- No third-party manga extensions or user data are included in the release archives.
 - See `README.md`, `KURULUM.en.md`, `KURULUM.md`, `THIRD_PARTY_NOTICES.md` for details and licenses.
 
 ## Türkçe
 
-### v0.3.2'de yenilikler
+### v0.3.3'te yenilikler
 
-- **Yedekleme ve geri yükleme (Klasik ve Masaüstü):** **Ayarlar → Yedekleme** bölümünü açın, bir
-  yedek klasörü seçin (varsayılan `Belgeler\Mikeyomi Yedekleri`) ve **Yedek oluştur** düğmesine basın.
-  Mikeyomi; ayarlarınızı, kitaplık ve çevrimiçi kitaplık kayıtlarınızı, gizli kitaplık kayıtlarını,
-  okuma ilerlemesini, geçmiş üst verilerini, yerel kaynak yollarını, uzantı depolarını ve takip
-  bağlantıları/erişim anahtarlarını içeren taşınabilir zaman damgalı bir `mikeyomi-backup-*.json`
-  dosyası yazar. İndirilen dosyalar, kurulu uzantılar ve çeviri önbelleği yedeklerin küçük ve
-  taşınabilir kalması için bilinçli olarak hariç tutulur. Listedeki bir yedeği (veya yazdığınız dosya
-  yolunu) onay verdikten sonra geri yükleyin; ayarlar, kitaplık, geçmiş ve takip hemen yeniden
-  yüklenir. Yedekteki bilinmeyen dosya adları dikkate alınmaz.
-- **AniList ve MyAnimeList takibi:** **Ayarlar → Takip** (Klasik) veya **Ayarlar → Takip** sekmesi
-  (Masaüstü) bölümünden API erişim anahtarıyla hesap bağlayın. Bir manganın detay sayfasını açıp
-  **Takip et** düğmesine basın, seçili serviste arayın ve eşleşen kaydı bağlayın. Takip penceresinde
-  durum (Okunuyor, Tamamlandı, Duraklatıldı, Bırakıldı, Planlandı), okunan bölüm ve 0–10 puan
-  düzenlenebilir, **Şimdi eşitle** çalıştırılabilir veya takip kaldırılabilir. Bir bölüm
-  tamamlandığında bağlı ilerleme otomatik olarak ilerler (asla geri gitmez) ve arka planda eşitlenir;
-  bilinen toplam bölüm sayısına ulaşan Okunuyor kaydı Tamamlandı olur. Erişim anahtarları ve
-  bağlantılar yerel `tracking.json` dosyasında saklanır. Not: MyAnimeList API erişim anahtarları
-  MyAnimeList tarafından düzenli olarak yenilenmelidir; eşitleme durursa yeni anahtarla yeniden bağlanın.
-- **Dikkat dağıtmayan okuyucu:** sayfanın ortasına tıklayın/dokunun (sayfa ve Webtoon modları) veya
-  **H** tuşuna basın; okuyucunun üst ve alt çubukları gizlenir, tekrarında geri gelir. Okuyucu her
-  açılıp kapatıldığında çubuklar görünür duruma döner.
-- **APK kaynakları için WebView'da açma çözümü:** açılamayan APK kaynaklarında kaynak başlığında bir
-  dünya simgesi ve **Tekrar dene** yanında **WebView'da aç** düğmesi görünür. Kaynak ayrı bir
-  Chromium/Edge/Chrome penceresinde açılır; giriş yapıp doğrulamayı tamamladıktan sonra pencereyi
-  kapatın, Mikeyomi oturum çerezlerini ve User-Agent'ı eşitleyip kaynağı yeniler. WebView oturumları
-  işçi sürecinin boşta kalma zaman aşımından sonra da korunur. **Ayarlar → Çerezler** tek bir kaynağın
-  oturumunu ve tarayıcı profilini ya da tüm oturumları temizler. Java köprüsü yeni WebView sınıflarıyla
-  yeniden derlendi.
-- **Testler:** `cargo test --locked` — 102 test geçti. Java `WebViewRestartTest` geçti (canlı yeniden
-  yükleme, yeniden başlatma, çerez yolu filtreleme, eşleşen User-Agent, HTTP 401/403 yeniden denemeleri
-  ve temizleme).
+- **Telefon yedeğini doğrudan içe aktarma (Mihon / Tachiyomi / Tachimanga `.tachibk`):**
+  **Ayarlar → Yedekleme → Geri yükle / Telefon yedeğini içe aktar** bölümünü açın, bir `.tachibk`
+  dosyası seçin (dosya seçici, yol alanı veya son yedekler listesiyle) ve onaylayın. Mikeyomi
+  gzip'li protobuf yedeğini okur ve mevcut kitaplığınızı ya da ayarlarınızı silmeden profilinize
+  birleştirir:
+  - Kitaplık manga kayıtları (başlık, kaynak, adres, yazar/çizer, açıklama, kapak, bölüm sayısı).
+  - Bölüm başına okuma durumu: tamamen okunan bölümler tamamlandı olur; kısmen okunan bölümler
+    son sayfasını korur.
+  - Okuma geçmişi tarihleri ("Okumaya devam et" sıralaması için de kullanılır).
+  - Takip bağlantıları: AniList (eşitleme kimliği 2) ve MyAnimeList (eşitleme kimliği 1) durumu,
+    okunan bölüm, toplam bölüm ve puanlar Mikeyomi takip biçimine dönüştürülür. Diğer takip
+    servisleri sayılır ve atlandı olarak bildirilir.
+  - Uzantı depoları eksikse eklenir.
+  - Android uzantı kaynağı henüz kurulu olmayan yedek kayıtları, geçici `tachi:<sayısal kaynak
+    kimliği>` başvurusu ve kaynak etiketiyle saklanır. **Ayarlar → Uzantılar** bölümünden eşleşen
+    Keiyoushi/Mihon uzantısını kurun; kaynak listesi yüklenir yüklenmez kitaplık kayıtları otomatik
+    eşleşir ve bölümler normal şekilde yüklenir.
+- **Mihon / Tachiyomi uyumlu yedek oluşturma:** **Ayarlar → Yedekleme → Yedek biçimi** bölümünde
+  **Mihon / Tachiyomi (.tachibk)** seçeneğini seçip yedek oluşturun. Mikeyomi, Mihon'un güncel
+  `Backup` şemasıyla (çevrimiçi kitaplık mangaları, bölümler, geçmiş, takip kayıtları, sayısal APK
+  kaynak kimlikleri, uzantı depoları) gzip'li protobuf yedeği yazar; Mihon, Tachiyomi türevleri ve
+  Tachimanga bu dosyayı içe aktarabilir. Cihaza özel yerel kitaplık dosyaları taşınamaz ve Mikeyomi
+  JSON yedeğinde kalır. Çekilen bölüm listelerinden ve içe aktarılan telefon yedeklerinden
+  hatırlanan bölüm adresleri `remote_chapters.tsv` dosyasında saklanır; böylece dışa aktarılan
+  bölümler gerçek adreslerini ve okuma durumunu korur. Tam profil yedeği (ayarlar + kitaplık +
+  depolar + takip) için eskisi gibi **Mikeyomi (.json)** seçeneğini kullanın.
+- **Yedekleme arayüzü iyileştirmeleri:** `.json` / `.tachibk` dosyalarını seçmek için dosya seçici,
+  biçim açıklamaları, JSON geri yükleme (mevcut verileri değiştirir) ve `.tachibk` içe aktarma
+  (mevcut kitaplığa ekler) için ayrı onay pencereleri ve telefon yedeklerini de gösteren son
+  yedekler listesi.
+- **Doğrulama:** `cargo test --locked` — 105 test geçti (`.tachibk` gidiş-dönüş ve yardımcı testler
+  dahil). Gerçek bir Tachimanga `.tachibk` örneği (13 kitaplık mangası, 1.793 bölüm ilerlemesi,
+  6 kaynak) uçtan uca içe aktarıldı ve yeni `.tachibk` yazıcısı/okuyucusuyla geri dışa aktarıldı.
 
-### Bu sürüme dahil önceki v0.3.1 yenilikleri
+### Bu sürüme dahil önceki v0.3.2 yenilikleri
 
-- **Windows ve Linux'ta uygulama içi sayfa çevirisi** (indirilmiş bölümler; gömülü
-  `comic-translate-core`, paketlenmiş ONNX modelleri, Windows'ta DirectML GPU/CPU, Linux'ta CPU ONNX
-  Runtime, kayıtlı çeviri önbelleği, iptal/silme, bölüm listesinden toplu çeviri, dairesel ilerleme).
-- **Linux çeviri gereksinimleri:** glibc 2.35+ ve libstdc++6; `mikeyomi` yanında paketlenmiş `models/`
-  klasörü; gömülü Noto Sans yedek yazı tipi.
-- **Hakkında ekranı:** Nyxalium'un PR katkıları için teşekkür notu ve güncel sürüm etiketleri.
+- **Mikeyomi JSON yedekleme ve geri yükleme** (ayarlar, kitaplık, gizli kayıtlar, ilerleme,
+  geçmiş, yerel yollar, depolar, takip bağlantıları/anahtarları).
+- **AniList ve MyAnimeList takibi:** erişim anahtarıyla bağlanma, manga arama/bağlama,
+  durum/bölüm/puan düzenleme, elle eşitleme ve bölüm tamamlanınca otomatik eşitleme.
+- **Dikkat dağıtmayan okuyucu:** ortaya tıklama veya **H** tuşu okuyucunun üst ve alt çubuklarını
+  gizler/gösterir.
+- **Açılamayan APK kaynakları için WebView çözümü:** çerez/User-Agent eşitleme ve
+  **Ayarlar → Çerezler** bölümünde kaynak başına/tüm oturumları temizleme.
 
-### Bu sürüme dahil önceki v0.3.0 yenilikleri
+### Bu sürüme dahil önceki v0.3.1 / v0.3.0 yenilikleri
 
-- İsteğe bağlı **Masaüstü düzeni** (kenar çubuğu gezinmesi, uyumlu ızgaralar, okumaya devam et
-  karuseli, gruplu geçmiş, kendine ait okuyucu araçları ve ayar sayfaları); varsayılan Klasik düzen
-  korunur.
-- **Okuma dilleri**, doğrulamalı taşımayla **özel indirme klasörü** ve kayıtlı çeviri önbelleklerini
-  de temizleyen **Seriyi unut** / geçmiş / indirme temizliği.
-- Uzantı kataloğunda kurulum/güncelleme/kaldırma, önbellekli ikonlar ve kapak yedekleri, okuyucuda
-  sayfa seçici ve performans iyileştirmeleri.
+- Windows'ta (DirectML GPU/CPU) ve Linux'ta (CPU ONNX Runtime) uygulama içi sayfa çevirisi;
+  paketlenmiş ONNX modelleri, çeviri önbelleği, iptal/silme ve toplu bölüm çevirisi; Linux için
+  glibc 2.35+, libstdc++6 ve gömülü Noto Sans yedek yazı tipi.
+- İsteğe bağlı Masaüstü düzeni, okuma dilleri, doğrulamalı taşımayla özel indirme klasörü,
+  Seriyi unut / geçmiş / indirme temizliği, uzantı kataloğu yönetimi, sayfa seçici ve performans
+  iyileştirmeleri.
 
 ### Kurulum
 
 **Windows x64**
-1. `mikeyomi-windows-x64-0.3.2.zip` dosyasını indirip arşivin tamamını çıkarın (`mikeyomi.exe`,
+1. `mikeyomi-windows-x64-0.3.3.zip` dosyasını indirip arşivin tamamını çıkarın (`mikeyomi.exe`,
    `run.cmd`, `bridge/`, `models/`, exe yanındaki DLL'ler ve `library/` birlikte kalsın).
 2. `run.cmd` (veya `mikeyomi.exe`) dosyasını çalıştırın. SmartScreen uyarısında **Daha fazla bilgi →
    Yine de çalıştır** seçin.
@@ -140,7 +151,7 @@
    Chromium veya Brave gerekir.
 
 **Linux x64**
-1. `mikeyomi-linux-x64-0.3.2.tar.gz` dosyasını indirip çıkarın (`models/` klasörü `mikeyomi`
+1. `mikeyomi-linux-x64-0.3.3.tar.gz` dosyasını indirip çıkarın (`models/` klasörü `mikeyomi`
    yanında kalsın).
 2. `chmod +x run.sh mikeyomi bridge/jre/bin/java && ./run.sh` komutunu çalıştırın.
 3. Gereksinimler: masaüstü Linux x64 (Ubuntu 22.04+ / Debian 12+ veya daha yeni, glibc 2.35+) ve
@@ -148,9 +159,10 @@
 
 ### Notlar
 
-- Yedek dosyaları ayarları, geçmişi ve takip erişim anahtarlarını içerir; gizli tutun. Veri klasöründeki
-  WebView oturum dosyaları ve tarayıcı profilleri de özel oturum verisi içerir.
-- Windows ZIP ve Linux arşivini ekli `-SHA256SUMS.txt` dosyalarıyla doğrulayın.
-- Üçüncü taraf manga uzantıları veya kullanıcı verileri paketlenmez.
+- Telefon yedekleri birleştirilir, silinmez: içe aktarırken mevcut kitaplığınız korunur. Tamamen
+  temiz bir profil için içe aktarmadan önce yeni bir veri klasörü kullanın.
+- Yedek dosyaları ve `tachibk` çıktıları özel kitaplık verisi, geçmiş ve takip anahtarları
+  içerebilir; gizli tutun.
+- Sürüm arşivlerinde üçüncü taraf manga uzantıları veya kullanıcı verileri bulunmaz.
 - Ayrıntılar ve lisanslar için `README.md`, `KURULUM.en.md`, `KURULUM.md`,
   `THIRD_PARTY_NOTICES.md` dosyalarına bakın.

@@ -10,7 +10,7 @@ on:
       tag:
         description: "Release tag to upload assets to"
         required: true
-        default: "v0.3.2"
+        default: "v0.3.3"
 
 permissions:
   contents: write
@@ -65,7 +65,7 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${{ github.event.inputs.tag }}"
-          if [ -z "$TAG" ]; then TAG="v0.3.2"; fi
+          if [ -z "$TAG" ]; then TAG="v0.3.3"; fi
           VER="${TAG#v}"
           curl -fL --retry 3 --retry-delay 2 -o /tmp/mikeyomi-windows.zip \
             "https://github.com/vvuqar2003-source/mikeyomi/releases/download/${TAG}/mikeyomi-windows-x64-${VER}.zip"
@@ -82,7 +82,7 @@ jobs:
           set -euo pipefail
           python3 packaging/package_linux.py --binary target/release/mikeyomi --jre-from bridge/jre --skip-bridge-populate
           ls -lh dist/mikeyomi-linux-x64-*
-          cat dist/mikeyomi-linux-x64-0.3.2-SHA256SUMS.txt
+          cat dist/mikeyomi-linux-x64-0.3.3-SHA256SUMS.txt
 
       - name: Upload assets to GitHub Release
         env:
@@ -90,17 +90,17 @@ jobs:
           TAG: ${{ github.event.inputs.tag }}
         run: |
           set -euo pipefail
-          if [ -z "${TAG:-}" ]; then TAG="v0.3.2"; fi
+          if [ -z "${TAG:-}" ]; then TAG="v0.3.3"; fi
           gh release upload "$TAG" \
-            dist/mikeyomi-linux-x64-0.3.2.tar.gz \
-            dist/mikeyomi-linux-x64-0.3.2-SHA256SUMS.txt \
+            dist/mikeyomi-linux-x64-0.3.3.tar.gz \
+            dist/mikeyomi-linux-x64-0.3.3-SHA256SUMS.txt \
             --clobber
 
       - name: Upload workflow artifact (backup)
         uses: actions/upload-artifact@v4
         with:
-          name: mikeyomi-linux-x64-0.3.2
+          name: mikeyomi-linux-x64-0.3.3
           path: |
-            dist/mikeyomi-linux-x64-0.3.2.tar.gz
-            dist/mikeyomi-linux-x64-0.3.2-SHA256SUMS.txt
+            dist/mikeyomi-linux-x64-0.3.3.tar.gz
+            dist/mikeyomi-linux-x64-0.3.3-SHA256SUMS.txt
           if-no-files-found: error

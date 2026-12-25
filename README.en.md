@@ -34,9 +34,13 @@ app, written in Rust with egui/eframe.
   pages up to the target and scrolls there).
 - **Distraction-free reader:** center tap or **H** hides and restores the top and bottom reader bars in
   paged and Webtoon modes; bars reset when the reader is reopened.
-- **Backup & restore:** **Settings → Backup** creates a portable JSON backup and restores it with
-  confirmation. Settings, library entries, reading progress/history, local sources, repositories and
-  tracking links are included; downloads, extensions and translation caches are excluded.
+- **Backup & restore / phone import-export:** **Settings → Backup** creates a portable Mikeyomi
+  `.json` backup or a **Mihon / Tachiyomi compatible `.tachibk`** backup and restores either with
+  confirmation. Import a `.tachibk` backup from Mihon, Tachiyomi or Tachimanga directly into your
+  library (manga, chapter progress, history, tracking links and repositories are merged; existing
+  library entries and settings are kept). Mikeyomi JSON includes settings, library entries, reading
+  progress/history, local sources, repositories and tracking links; downloads, extensions and
+  translation caches are excluded from backups.
 - **AniList & MyAnimeList tracking:** connect with an access token in **Settings → Tracking** (or in the
   **Track** dialog on a manga detail page), search and link manga, edit status/chapters/score, sync on
   demand, and automatically sync progress when a chapter is completed. Tokens stay in the local data
@@ -160,7 +164,7 @@ Tests:
 Release packaging (creates ZIP + SHA-256 in `dist/`):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\package_release.ps1 -Version 0.3.2
+powershell -ExecutionPolicy Bypass -File .\package_release.ps1 -Version 0.3.3
 ```
 
 ## Documentation

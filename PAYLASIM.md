@@ -11,7 +11,7 @@ Git ve bir GitHub hesabı gerekir. Proje klasöründe PowerShell açın:
 git init
 git add .
 git status
-git commit -m "Mikeyomi v0.3.2"
+git commit -m "Mikeyomi v0.3.3"
 git branch -M main
 git remote add origin https://github.com/KULLANICI/mikeyomi.git
 git push -u origin main
@@ -41,11 +41,11 @@ Paketi üretmek için:
 powershell -ExecutionPolicy Bypass -File .\package_release.ps1
 ```
 
-- Varsayılan sürüm `0.3.2`'dir; farklı sürüm için: `-Version 0.3.3`
+- Varsayılan sürüm `0.3.3`'dir; farklı sürüm için: `-Version 0.3.4`
 - Sadece yeniden paketlemek (derlemeden): `-SkipBuild`
 - Sonuçlar `dist/` klasörüne yazılır:
-  - `dist\mikeyomi-windows-x64-0.3.2.zip` (~350-400 MB)
-  - `dist\mikeyomi-windows-x64-0.3.2-SHA256SUMS.txt`
+  - `dist\mikeyomi-windows-x64-0.3.3.zip` (~350-400 MB)
+  - `dist\mikeyomi-windows-x64-0.3.3-SHA256SUMS.txt`
 - Script derleme için `cargo build --release` çalıştırır; kuruluysa GNU/MinGW araç zincirini, değilse
   varsayılan (ör. MSVC) toolchain'i kullanır. `target/release/mikeyomi.exe` pakete girer.
 
@@ -83,7 +83,7 @@ mikeyomi-windows-x64/
       libs/
 ```
 
-Linux arşivi (`dist/mikeyomi-linux-x64-0.3.2.tar.gz`) `packaging/package_linux.py` ile üretilir;
+Linux arşivi (`dist/mikeyomi-linux-x64-0.3.3.tar.gz`) `packaging/package_linux.py` ile üretilir;
 çeviri modelleri (`models/`) Linux arşivine de eklenir; Windows DLL'leri Linux arşivine girmez.
 
 Kullanıcı verileri (`%LOCALAPPDATA%\mikeyomi`), `library/`, indirilenler veya eklenti APK/JAR'ları
@@ -92,8 +92,8 @@ ZIP'e ve repoya **girmez**.
 ## 3. GitHub Release yayınlama
 
 1. GitHub depo sayfasında **Releases → Draft a new release** seçin.
-2. **Choose a tag**: `v0.3.2` yazıp yeni etiket oluşturun.
-3. **Release title**: `Mikeyomi v0.3.2 - Windows & Linux x64`
+2. **Choose a tag**: `v0.3.3` yazıp yeni etiket oluşturun.
+3. **Release title**: `Mikeyomi v0.3.3 - Windows & Linux x64`
 4. **Describe this release** alanına kısa bir açıklama ekleyin (örnek aşağıda).
 5. `dist` klasöründeki `.zip` ve `-SHA256SUMS.txt` dosyalarını sürükleyip bırakın.
 6. **Publish release** deyin.
@@ -114,8 +114,8 @@ Ayrıntılar: `KURULUM.md` • Değişiklikler: `README.md` / `DEVAM.md`
 
 1. Değişiklikleri commit edip `git push` yapın.
 2. Sürüm numarasını `Cargo.toml` içinde güncelleyin (isteğe bağlı).
-3. `.\package_release.ps1 -Version 0.3.2` çalıştırın.
-4. Yeni tag (`v0.3.2`) ile Release oluşturup yeni ZIP ve SHA256 dosyasını yükleyin.
+3. `.\package_release.ps1 -Version 0.3.3` çalıştırın.
+4. Yeni tag (`v0.3.3`) ile Release oluşturup yeni ZIP ve SHA256 dosyasını yükleyin.
    Eski release'leri silmeyin; kullanıcılar geri dönmek isteyebilir.
 
 ## 5. Yasal / lisans kontrol listesi
@@ -136,7 +136,7 @@ Ayrıntılar: `KURULUM.md` • Değişiklikler: `README.md` / `DEVAM.md`
    ```powershell
    git init
    git add .
-   git commit -m "Mikeyomi v0.3.2"
+   git commit -m "Mikeyomi v0.3.3"
    git branch -M main
    git remote add origin https://github.com/YOUR_USER/mikeyomi.git
    git push -u origin main
@@ -145,11 +145,11 @@ Ayrıntılar: `KURULUM.md` • Değişiklikler: `README.md` / `DEVAM.md`
 2. Build/package the Windows release locally:
 
    ```powershell
-   powershell -ExecutionPolicy Bypass -File .\package_release.ps1 -Version 0.3.2
+   powershell -ExecutionPolicy Bypass -File .\package_release.ps1 -Version 0.3.3
    ```
 
-3. On GitHub open **Releases → Draft a new release**, create tag `v0.3.2`, and upload both files
-   from `dist/` (`mikeyomi-windows-x64-0.3.2.zip` and `-SHA256SUMS.txt`). Use `RELEASE_NOTES.md` as
+3. On GitHub open **Releases → Draft a new release**, create tag `v0.3.3`, and upload both files
+   from `dist/` (`mikeyomi-windows-x64-0.3.3.zip` and `-SHA256SUMS.txt`). Use `RELEASE_NOTES.md` as
    the release description (English + Turkish notes are included).
 
 The repository contains source code and license/notice files only. The release ZIP contains the

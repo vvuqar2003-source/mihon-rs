@@ -8,15 +8,15 @@ Android extension app, built with Rust and egui.
 ### Download & run
 
 **Windows x64** (Windows 10/11):
-1. Download `mikeyomi-windows-x64-0.3.2.zip` from [Releases](https://github.com/vvuqar2003-source/mikeyomi/releases).
+1. Download `mikeyomi-windows-x64-0.3.3.zip` from [Releases](https://github.com/vvuqar2003-source/mikeyomi/releases).
 2. Extract the **whole** ZIP (`mikeyomi.exe`, `run.cmd`, `bridge/`, `models/`, the DLLs next to the exe and `library/` together) and run `run.cmd`.
    If SmartScreen warns, choose **More info → Run anyway** (unsigned build).
 
 **Linux x64** (Ubuntu 22.04+/Debian 12+ or similar desktop):
-1. Download `mikeyomi-linux-x64-0.3.2.tar.gz` from [Releases](https://github.com/vvuqar2003-source/mikeyomi/releases).
+1. Download `mikeyomi-linux-x64-0.3.3.tar.gz` from [Releases](https://github.com/vvuqar2003-source/mikeyomi/releases).
 2. Extract and run (keep the bundled `models/` folder next to `mikeyomi`):
    ```bash
-   tar -xzf mikeyomi-linux-x64-0.3.2.tar.gz
+   tar -xzf mikeyomi-linux-x64-0.3.3.tar.gz
    cd mikeyomi-linux-x64
    chmod +x run.sh mikeyomi bridge/jre/bin/java
    ./run.sh
@@ -57,9 +57,13 @@ Edge, Chrome, Chromium or Brave must be installed (launched hidden/off-screen on
   pages up to the chosen page and scrolls to it.
 - **Distraction-free reader:** center tap or **H** hides and restores the reader's top and bottom bars in
   paged and Webtoon modes; bars reset when the reader is reopened.
-- **Backup & restore:** **Settings → Backup** creates a portable JSON backup and restores it with
-  confirmation. Settings, library entries, reading progress/history, local sources, repositories and
-  tracking links are included; downloads, extensions and translation caches are excluded.
+- **Backup & restore / phone import-export:** **Settings → Backup** creates a portable Mikeyomi
+  `.json` backup or a **Mihon / Tachiyomi compatible `.tachibk`** backup and restores either with
+  confirmation. Import a `.tachibk` backup from Mihon, Tachiyomi or Tachimanga directly into your
+  library (manga, chapter progress, history, tracking links and repositories are merged; existing
+  library entries and settings are kept). Mikeyomi JSON includes settings, library entries, reading
+  progress/history, local sources, repositories and tracking links; downloads, extensions and
+  translation caches are excluded from backups.
 - **AniList & MyAnimeList tracking:** connect with an access token in **Settings → Tracking** (or from the
   **Track** dialog on a manga detail page), search and link manga, edit status/chapters/score, sync on demand
   and automatically sync progress when a chapter is completed. Tokens stay in the local data folder.
@@ -89,7 +93,7 @@ Edge, Chrome, Chromium or Brave must be installed (launched hidden/off-screen on
 Requires Rust (`rustup`), the `bridge/` runtime (JRE + `Suwayomi-Server` JAR + compiled bridge classes;
 included in the release archives, excluded from Git) and Java 17+ to compile the bridge.
 
-- **Windows:** `cargo build --release`, `.\test.cmd`, `.\package_release.ps1 -Version 0.3.2` (ZIP + SHA-256).
+- **Windows:** `cargo build --release`, `.\test.cmd`, `.\package_release.ps1 -Version 0.3.3` (ZIP + SHA-256).
 - **Linux:** run `bridge/build_bridge.sh` and `bridge/build_suwayomi.sh`, then `cargo build --release --locked`;
   the packaging steps are in `packaging/linux-release.yml` (which also fetches `models/` from the Windows
   release; move it to `.github/workflows/` to run it in CI).
@@ -116,15 +120,15 @@ Rust ve egui ile tek masaüstü uygulamasında birleştiren Windows ve Linux uyg
 ### İndirme ve çalıştırma
 
 **Windows x64** (Windows 10/11):
-1. [Releases](https://github.com/vvuqar2003-source/mikeyomi/releases) sayfasından `mikeyomi-windows-x64-0.3.2.zip` indir.
+1. [Releases](https://github.com/vvuqar2003-source/mikeyomi/releases) sayfasından `mikeyomi-windows-x64-0.3.3.zip` indir.
 2. ZIP'i **tamamen** bir klasöre çıkar (`mikeyomi.exe`, `run.cmd`, `bridge/`, `models/`, exe yanındaki DLL'ler ve `library/` birlikte kalsın) ve
    `run.cmd` dosyasını çalıştır. SmartScreen uyarısında **Daha fazla bilgi → Yine de çalıştır** seç.
 
 **Linux x64** (Ubuntu 22.04+/Debian 12+ or similar desktop):
-1. [Releases](https://github.com/vvuqar2003-source/mikeyomi/releases) sayfasından `mikeyomi-linux-x64-0.3.2.tar.gz` indir.
+1. [Releases](https://github.com/vvuqar2003-source/mikeyomi/releases) sayfasından `mikeyomi-linux-x64-0.3.3.tar.gz` indir.
 2. Çıkar ve çalıştır (`models/` klasörü `mikeyomi` yanında kalsın):
    ```bash
-   tar -xzf mikeyomi-linux-x64-0.3.2.tar.gz
+   tar -xzf mikeyomi-linux-x64-0.3.3.tar.gz
    cd mikeyomi-linux-x64
    chmod +x run.sh mikeyomi bridge/jre/bin/java
    ./run.sh
@@ -168,9 +172,13 @@ kurulu olmalıdır (gerektiğinde görünmez/ekran dışı açılır).
   modlarında çalışır; Webtoon'da hedefe kadarki eksik sayfalar yüklenip görünüm hedef sayfaya kaydırılır.
 - **Dikkat dağıtmayan okuyucu:** ortaya dokunmak veya **H** tuşu okuyucunun üst ve alt çubuklarını gizler;
   sayfa ve Webtoon modlarında çalışır. Okuyucu yeniden açıldığında çubuklar geri gelir.
-- **Yedekleme ve geri yükleme:** **Ayarlar → Yedekleme** taşınabilir bir JSON yedeği oluşturur ve onay
-  isteyerek geri yükler. Ayarlar, kitaplık kayıtları, okuma ilerlemesi/geçmişi, yerel kaynaklar, depolar ve
-  takip bağlantıları dahildir; indirilen dosyalar, uzantılar ve çeviri önbelleği hariçtir.
+- **Yedekleme, geri yükleme ve telefon yedeği:** **Ayarlar → Yedekleme** taşınabilir bir Mikeyomi
+  `.json` yedeği veya **Mihon / Tachiyomi uyumlu `.tachibk`** yedeği oluşturur; ikisi de onay isteyerek
+  geri yüklenir. Mihon, Tachiyomi veya Tachimanga'dan alınan `.tachibk` yedeğini doğrudan
+  kitaplığınıza aktarın (manga, bölüm ilerlemesi, geçmiş, takip bağlantıları ve depolar birleştirilir;
+  mevcut kitaplık ve ayarlar korunur). Mikeyomi JSON yedeği ayarlar, kitaplık, okuma ilerlemesi/geçmişi,
+  yerel kaynaklar, depolar ve takip bağlantılarını içerir; indirilen dosyalar, uzantılar ve çeviri
+  önbelleği yedeklere dahil edilmez.
 - **AniList ve MyAnimeList takibi:** **Ayarlar → Takip** bölümünde (veya manga detayındaki **Takip**
   penceresinde) erişim anahtarıyla bağlanın, manga arayıp bağlayın, durum/bölüm/puan düzenleyin, istendiğinde
   eşitleyin; bir bölüm tamamlandığında ilerleme otomatik eşitlenir. Erişim anahtarları yerel veri klasöründe kalır.
@@ -206,7 +214,7 @@ modelleri ve sözlükleri) ve Windows'ta exe yanına kopyalanan `translate-runti
 aynı `models/` klasörünü Linux arşivine ekler (Linux'ta CPU ONNX Runtime kullanılır, Windows DLL'leri
 gerekmez). Bunlar Git dışında tutulur.
 
-- **Windows:** `cargo build --release`, `.\test.cmd`, `.\package_release.ps1 -Version 0.3.2` (ZIP + SHA-256).
+- **Windows:** `cargo build --release`, `.\test.cmd`, `.\package_release.ps1 -Version 0.3.3` (ZIP + SHA-256).
 - **Linux:** `bridge/build_bridge.sh` ve `bridge/build_suwayomi.sh` çalıştır, ardından `cargo build --release --locked`;
   paketleme adımları `packaging/linux-release.yml` içindedir (Windows sürümünden `models/` klasörünü de indirir;
   CI'da çalıştırmak için `.github/workflows/` altına taşı).

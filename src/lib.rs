@@ -11,6 +11,7 @@ pub mod i18n;
 pub mod local;
 pub mod script;
 pub mod settings;
+pub mod tachibk;
 #[cfg(translation)]
 pub mod translation;
 pub mod tracking;
