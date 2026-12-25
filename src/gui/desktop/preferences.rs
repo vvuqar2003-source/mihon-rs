@@ -269,6 +269,13 @@ impl ReaderApp {
                         ]
                         .into_iter()
                         .enumerate()
+                        .chain(cfg!(translation).then_some((
+                            8,
+                            tr(
+                                "Konuşma Balonu / Panel Yakınlaştırma",
+                                "Speech Bubble / Panel Zooming",
+                            ),
+                        )))
                         {
                             if tab(
                                 ui,
@@ -357,6 +364,61 @@ impl ReaderApp {
                                     section(ui, p, tr("Yedekleme", "Backup"));
                                     ui.add_space(8.);
                                     self.backup_settings(ui, ctx, p);
+                                }
+                                #[cfg(translation)]
+                                8 => {
+                                    use crate::zoom::{BubbleStyle, Mode, Trigger};
+                                    section(ui, p, tr("Yakınlaştırma", "Zooming"));
+                                    row(ui, p, tr("Hedef", "Target"), |ui| {
+                                        choices(
+                                            ui,
+                                            p,
+                                            &mut draft.zoom.mode,
+                                            &[
+                                                (Mode::Bubble, tr("Konuşma Balonu", "Speech Bubble")),
+                                                (Mode::Panel, tr("Panel", "Panel")),
+                                            ],
+                                        );
+                                    });
+                                    if draft.zoom.mode == Mode::Bubble {
+                                        row(ui, p, tr("Balon stili", "Bubble style"), |ui| {
+                                            choices(
+                                                ui,
+                                                p,
+                                                &mut draft.zoom.bubble_style,
+                                                &[
+                                                    (BubbleStyle::Bubble, tr("Balon kesimi", "Cutout")),
+                                                    (BubbleStyle::Card, tr("Çerçeveli kart", "Card")),
+                                                ],
+                                            );
+                                        });
+                                    }
+                                    row(ui, p, tr("Etkinleştirme", "Activation"), |ui| {
+                                        choices(
+                                            ui,
+                                            p,
+                                            &mut draft.zoom.trigger,
+                                            &[
+                                                (Trigger::Hover, tr("Üzerine gel", "Hover")),
+                                                (Trigger::Click, tr("Tıkla", "Click")),
+                                            ],
+                                        );
+                                    });
+                                    let help = if draft.zoom.trigger == Trigger::Click {
+                                        tr(
+                                            "Yakınlaştırmak için tıkla. Sonraki için sol, önceki için sağ tıkla. Boşluk kapatır.",
+                                            "Click to zoom. Left-click for next, right-click for previous. Space closes zoom.",
+                                        )
+                                    } else {
+                                        tr(
+                                            "Yakınlaştırmak için üzerine gel. Kapatmak için imleci uzaklaştır.",
+                                            "Hover to zoom. Move the pointer away to close.",
+                                        )
+                                    };
+                                    text(ui, help, 13., p.on_surface_variant);
+                                    section(ui, p, tr("Modeller (GitHub)", "Models (GitHub)"));
+                                    ui.add_space(8.);
+                                    self.zoom.models_ui(ui, ctx, p, &mut draft.zoom);
                                 }
                                 _ => self.local_files(ui, p),
                             }

@@ -406,6 +406,8 @@ pub struct AppSettings {
     pub show_nsfw: bool,
     /// Reader mode last chosen in the reader toolbar.
     pub reader_mode: ReaderModeSetting,
+    #[cfg(translation)]
+    pub(crate) zoom: crate::zoom::Settings,
     /// Translation source language code for downloaded chapters (Windows only).
     pub translation_source: String,
     /// Translation target language code for downloaded chapters (Windows only).
@@ -441,6 +443,8 @@ impl Default for AppSettings {
             ui_scale_percent: DEFAULT_UI_SCALE_PERCENT,
             show_nsfw: true,
             reader_mode: ReaderModeSetting::Ltr,
+            #[cfg(translation)]
+            zoom: Default::default(),
             translation_source: "ja".to_string(),
             translation_target: "tr".to_string(),
             fit_width: false,
@@ -490,6 +494,8 @@ impl AppSettings {
             };
             let value = value.trim_end_matches('\r');
             match key {
+                #[cfg(translation)]
+                "reader_zoom" => settings.zoom = serde_json::from_str(value).unwrap_or_default(),
                 "interface" => settings.desktop = value == "desktop",
                 "reduce_motion" => settings.reduce_motion = parse_bool_setting(value).unwrap_or(false),
                 "history_grouping" => settings.history_grouping = match value {
@@ -661,6 +667,10 @@ impl AppSettings {
             if self.show_nsfw { 1 } else { 0 }
         ));
         out.push_str(&format!("reader_mode={}\n", self.reader_mode.code()));
+        #[cfg(translation)]
+        if let Ok(value) = serde_json::to_string(&self.zoom) {
+            out.push_str(&format!("reader_zoom={value}\n"));
+        }
         out.push_str(&format!("translate_source={}\n", self.translation_source));
         out.push_str(&format!("translate_target={}\n", self.translation_target));
         out.push_str(&format!(

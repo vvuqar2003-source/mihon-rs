@@ -952,6 +952,8 @@ struct MangaUi {
 struct CurrentPage {
     texture: egui::TextureHandle,
     size: [usize; 2],
+    #[cfg(translation)]
+    source: std::sync::Arc<egui::ColorImage>,
 }
 
 #[cfg(translation)]
@@ -959,6 +961,7 @@ struct CurrentPage {
 struct TranslatedPageUi {
     texture: egui::TextureHandle,
     size: [usize; 2],
+    source: std::sync::Arc<egui::ColorImage>,
 }
 
 /// Maximum number of translated page textures kept in memory.
@@ -1365,6 +1368,8 @@ struct ReaderApp {
     tab: Tab,
     more_page: MorePage,
     reader_open: bool,
+    #[cfg(translation)]
+    zoom: crate::zoom::Zoom,
     library_search_open: bool,
     library_sort: LibrarySort,
     dark_theme: bool,
@@ -1423,7 +1428,7 @@ struct ReaderApp {
     suggest_kind: SuggestKind,
     feeds: feeds::Feeds,
     reading_mode: ReadingMode,
-    webtoon_textures: HashMap<usize, (egui::TextureHandle, [usize; 2])>,
+    webtoon_textures: HashMap<usize, CurrentPage>,
     webtoon_sizes: HashMap<usize, [usize; 2]>,
     webtoon_pending: HashSet<usize>,
     webtoon_error: Option<String>,
@@ -1612,6 +1617,8 @@ impl ReaderApp {
             tab: Tab::Library,
             more_page: MorePage::Root,
             reader_open: false,
+            #[cfg(translation)]
+            zoom: Default::default(),
             library_search_open: false,
             library_sort: saved_sort,
             dark_theme: saved_dark,
@@ -2101,15 +2108,20 @@ impl ReaderApp {
                     }
                     let size = [page.image.width() as usize, page.image.height() as usize];
                     let color = egui::ColorImage::from_rgb(size, page.image.as_raw());
+                    let source = std::sync::Arc::new(color);
                     let texture = ctx.load_texture(
                         format!("translated-{}-{}-{}", response.id, size[0], size[1]),
-                        color,
+                        egui::ImageData::Color(source.clone()),
                         egui::TextureOptions::LINEAR,
                     );
                     self.translation_errors.remove(&response.key);
                     self.translation_cache.insert(
                         response.key.clone(),
-                        TranslatedPageUi { texture, size },
+                        TranslatedPageUi {
+                            texture,
+                            size,
+                            source,
+                        },
                     );
                     self.translation_order.push_back(response.key.clone());
                     self.evict_translation_cache();
@@ -2120,6 +2132,7 @@ impl ReaderApp {
                             self.current = Some(CurrentPage {
                                 texture: cached.texture.clone(),
                                 size: cached.size,
+                                source: cached.source.clone(),
                             });
                             self.current_key = self.page_ui_key();
                             self.page_loading = false;
@@ -2182,6 +2195,7 @@ impl ReaderApp {
             self.current = Some(CurrentPage {
                 texture: cached.texture,
                 size: cached.size,
+                source: cached.source,
             });
             self.current_key = self.page_ui_key();
             self.page_loading = false;
@@ -3472,8 +3486,8 @@ impl ReaderApp {
                         self.webtoon_pending.remove(&page);
                         match result {
                             Ok(bitmap) => {
-                                let (texture, size) = page_texture_from_bitmap(ctx, key, bitmap);
-                                self.webtoon_store_texture(page, texture, size);
+                                let page_image = page_texture_from_bitmap(ctx, key, bitmap);
+                                self.webtoon_store_texture(page, page_image);
                                 self.webtoon_error = None;
                             }
                             Err(error) => {
@@ -5025,6 +5039,7 @@ impl ReaderApp {
                 self.current = Some(CurrentPage {
                     texture: cached.texture,
                     size: cached.size,
+                    source: cached.source,
                 });
                 self.page_loading = false;
                 self.page_error = None;
@@ -5208,9 +5223,9 @@ impl ReaderApp {
         }
     }
 
-    fn webtoon_store_texture(&mut self, page: usize, texture: egui::TextureHandle, size: [usize; 2]) {
-        self.webtoon_sizes.insert(page, size);
-        self.webtoon_textures.insert(page, (texture, size));
+    fn webtoon_store_texture(&mut self, page: usize, image: CurrentPage) {
+        self.webtoon_sizes.insert(page, image.size);
+        self.webtoon_textures.insert(page, image);
         // Keep only a small window of decoded pages around the visible one; dimensions stay in
         // `webtoon_sizes` so the scroll layout is stable and evicted pages can be re-decoded.
         while self.webtoon_textures.len() > WEBTOON_TEXTURE_LIMIT {
@@ -5312,8 +5327,7 @@ impl ReaderApp {
         }
         match result {
             Ok(bitmap) => {
-                let (texture, size) = page_texture_from_bitmap(ctx, key, bitmap);
-                self.current = Some(CurrentPage { texture, size });
+                self.current = Some(page_texture_from_bitmap(ctx, key, bitmap));
                 self.page_error = None;
             }
             Err(error) => self.page_error = Some(error),
@@ -6894,6 +6908,10 @@ impl ReaderApp {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
+        #[cfg(translation)]
+        if ctx.input(|i| i.key_pressed(egui::Key::Space)) && self.zoom.space() {
+            return;
+        }
         if ctx.memory(|m| m.focused()).is_some() {
             return;
         }
@@ -13290,7 +13308,24 @@ impl ReaderApp {
         }
     }
 
+    #[cfg(translation)]
+    fn zoom_turn(&mut self, ctx: &egui::Context, page: usize, dir: i32) {
+        if dir == 0 {
+            return;
+        }
+        let total = self.chapter().map_or(0, |c| c.pages.len());
+        if let Some(next) = page.checked_add_signed(dir as isize).filter(|p| *p < total) {
+            self.zoom.follow(next, dir);
+            self.jump_to_page(ctx, next);
+        } else if dir > 0 {
+            self.zoom.close();
+            self.next_page(ctx);
+        }
+    }
+
     fn reader_pages_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        #[cfg(translation)]
+        let zoom_view = ui.clip_rect();
         let mut nav = 0;
         let mut center_toggle = false;
         let avail = ui.available_size();
@@ -13371,6 +13406,8 @@ impl ReaderApp {
             let jump_ready = jump_target
                 .filter(|&target| (0..=target).all(|page| self.webtoon_sizes.contains_key(&page)));
             let mut first_visible: Option<usize> = None;
+            #[cfg(translation)]
+            let mut zoom_page = None;
             let mut next_unknown = total;
             egui::ScrollArea::vertical()
                 .id_salt(("reader_webtoon_scroll", session))
@@ -13439,16 +13476,24 @@ impl ReaderApp {
                             ),
                         );
                         #[cfg(translation)]
-                        let translated_texture: Option<egui::TextureId> = translation_keys
-                            .get(known)
-                            .and_then(|key| key.as_ref())
-                            .and_then(|key| translations.get(key))
-                            .map(|page| page.texture.id());
+                        let page_entry: Option<(egui::TextureId, std::sync::Arc<egui::ColorImage>)> =
+                            translation_keys
+                                .get(known)
+                                .and_then(|key| key.as_ref())
+                                .and_then(|key| translations.get(key))
+                                .map(|page| (page.texture.id(), page.source.clone()))
+                                .or_else(|| {
+                                    textures
+                                        .get(&known)
+                                        .map(|page| (page.texture.id(), page.source.clone()))
+                                });
                         #[cfg(not(translation))]
-                        let translated_texture: Option<egui::TextureId> = None;
-                        if let Some(texture_id) = translated_texture
-                            .or_else(|| textures.get(&known).map(|(texture, _)| texture.id()))
-                        {
+                        let texture_id: Option<egui::TextureId> =
+                            textures.get(&known).map(|page| page.texture.id());
+                        #[cfg(translation)]
+                        let texture_id: Option<egui::TextureId> =
+                            page_entry.as_ref().map(|(id, _)| *id);
+                        if let Some(texture_id) = texture_id {
                             if visible {
                                 ui.painter().image(
                                     texture_id,
@@ -13459,6 +13504,19 @@ impl ReaderApp {
                                     ),
                                     egui::Color32::WHITE,
                                 );
+                                #[cfg(translation)]
+                                if let Some((_, source)) = page_entry {
+                                    let focus = self.zoom.target().map_or_else(
+                                        || {
+                                            self.zoom.active(texture_id)
+                                                || ui.rect_contains_pointer(img_rect)
+                                        },
+                                        |target| target == known,
+                                    );
+                                    if focus || zoom_page.is_none() {
+                                        zoom_page = Some((known, img_rect, texture_id, source));
+                                    }
+                                }
                             }
                         } else {
                             if visible {
@@ -13651,7 +13709,31 @@ impl ReaderApp {
                 };
                 reader_status_overlay(ui, &pal, &text, color);
             }
-            if center_tap_in_area(ctx, ui.max_rect()) {
+            #[cfg(translation)]
+            let mut webtoon_zoom_active = false;
+            #[cfg(translation)]
+            if let Some((number, rect, id, image)) = zoom_page {
+                if let Some(dir) = self.zoom.show(
+                    ui,
+                    zoom_view,
+                    rect,
+                    id,
+                    &image,
+                    &self.settings.zoom,
+                    false,
+                    number,
+                    self.settings.reduce_motion,
+                ) {
+                    webtoon_zoom_active = true;
+                    if dir != 0 {
+                        self.zoom_turn(ctx, number, dir);
+                        return;
+                    }
+                }
+            }
+            #[cfg(not(translation))]
+            let webtoon_zoom_active = false;
+            if !webtoon_zoom_active && center_tap_in_area(ctx, ui.max_rect()) {
                 self.reader_bars_hidden = !self.reader_bars_hidden;
             }
             return;
@@ -13659,6 +13741,8 @@ impl ReaderApp {
         let reverse = self.reading_mode == ReadingMode::Rtl;
         let page_data = self.current.as_ref().map(|page| (page.texture.id(), page.size));
         if let Some((texture_id, [w, h])) = page_data {
+            #[cfg(translation)]
+            let mut zoom_action = None;
             let (wf, hf) = (w as f32, h as f32);
             let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
             if self.fit_width {
@@ -13691,6 +13775,24 @@ impl ReaderApp {
                         ui.vertical_centered(|ui| {
                             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::click());
                             ui.painter().image(texture_id, rect, uv, egui::Color32::WHITE);
+                            #[cfg(translation)]
+                            if let Some(page) = self.current.as_ref() {
+                                zoom_action = self.zoom.show(
+                                    ui,
+                                    zoom_view,
+                                    rect,
+                                    page.texture.id(),
+                                    &page.source,
+                                    &self.settings.zoom,
+                                    reverse,
+                                    self.page,
+                                    self.settings.reduce_motion,
+                                );
+                            }
+                            #[cfg(translation)]
+                            if zoom_action.is_some() {
+                                return;
+                            }
                             let (delta, toggle) = click_zones(ui, rect, reverse);
                             nav |= delta;
                             center_toggle |= toggle;
@@ -13705,9 +13807,36 @@ impl ReaderApp {
                 );
                 let rect = egui::Rect::from_min_size(pos, size);
                 ui.painter().image(texture_id, rect, uv, egui::Color32::WHITE);
-                let (delta, toggle) = click_zones(ui, rect, reverse);
-                nav |= delta;
-                center_toggle |= toggle;
+                #[cfg(translation)]
+                if let Some(page) = self.current.as_ref() {
+                    zoom_action = self.zoom.show(
+                        ui,
+                        zoom_view,
+                        rect,
+                        page.texture.id(),
+                        &page.source,
+                        &self.settings.zoom,
+                        reverse,
+                        self.page,
+                        self.settings.reduce_motion,
+                    );
+                }
+                #[cfg(translation)]
+                if zoom_action.is_none() {
+                    let (delta, toggle) = click_zones(ui, rect, reverse);
+                    nav |= delta;
+                    center_toggle |= toggle;
+                }
+                #[cfg(not(translation))]
+                {
+                    let (delta, toggle) = click_zones(ui, rect, reverse);
+                    nav |= delta;
+                    center_toggle |= toggle;
+                }
+            }
+            #[cfg(translation)]
+            if let Some(dir) = zoom_action {
+                self.zoom_turn(ctx, self.page, dir);
             }
         } else {
             let pal = Palette::mikeyomi_dark();
@@ -15347,14 +15476,23 @@ fn page_texture_from_bitmap(
     ctx: &egui::Context,
     key: (usize, usize, usize),
     color: egui::ColorImage,
-) -> (egui::TextureHandle, [usize; 2]) {
+) -> CurrentPage {
     let size = color.size;
+    #[cfg(translation)]
+    let source = std::sync::Arc::new(color);
+    #[cfg(translation)]
+    let color = egui::ImageData::Color(source.clone());
     let texture = ctx.load_texture(
         format!("page-{}-{}-{}", key.0, key.1, key.2),
         color,
         egui::TextureOptions::LINEAR,
     );
-    (texture, size)
+    CurrentPage {
+        texture,
+        size,
+        #[cfg(translation)]
+        source,
+    }
 }
 
 fn dialog_option_button(
@@ -15763,6 +15901,8 @@ impl eframe::App for ReaderApp {
             self.translation_errors.clear();
         }
         if !self.reader_open {
+            #[cfg(translation)]
+            self.zoom.close();
             self.reader_bars_hidden = false;
             self.page_picker_open = false;
             self.webtoon_scroll_to = None;
