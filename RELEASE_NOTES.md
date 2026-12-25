@@ -97,7 +97,9 @@
   profile use a fresh data folder before importing.
 - Backup files and `tachibk` exports can contain private library data, history and tracking
   tokens; keep them private.
-- No third-party manga extensions or user data are included in the release archives.
+- No third-party manga extensions, user data, personal accounts, tokens or OAuth client secrets
+  are included in the source or release archives. Tracking uses your own API client ID or access
+  token.
 - See `README.md`, `KURULUM.en.md`, `KURULUM.md`, `THIRD_PARTY_NOTICES.md` for details and licenses.
 
 ## Türkçe
@@ -200,6 +202,8 @@
   temiz bir profil için içe aktarmadan önce yeni bir veri klasörü kullanın.
 - Yedek dosyaları ve `tachibk` çıktıları özel kitaplık verisi, geçmiş ve takip anahtarları
   içerebilir; gizli tutun.
-- Sürüm arşivlerinde üçüncü taraf manga uzantıları veya kullanıcı verileri bulunmaz.
+- Sürüm arşivlerinde ve kaynak kodda üçüncü taraf manga uzantıları, kullanıcı verileri, kişisel
+  hesaplar, token'lar veya OAuth client secret'ları bulunmaz. Takip için kendi API Client ID'niz
+  veya erişim token'ınız kullanılır.
 - Ayrıntılar ve lisanslar için `README.md`, `KURULUM.en.md`, `KURULUM.md`,
   `THIRD_PARTY_NOTICES.md` dosyalarına bakın.

@@ -605,6 +605,51 @@ pub const OAUTH_PORT: u16 = 53682;
 /// Redirect URI users must register in their AniList / MyAnimeList OAuth application.
 pub const OAUTH_REDIRECT_URI: &str = "http://localhost:53682/callback";
 
+/// Built-in OAuth client ids compiled into Mikeyomi so normal users just click Connect.
+/// AniList id is the application already registered with redirect `OAUTH_REDIRECT_URI`.
+/// MyAnimeList id can be supplied at build/test time via `MIKEYOMI_MAL_CLIENT_ID` or assigned
+/// below once the Mikeyomi MAL application is registered.
+const PRESET_ANILIST_CLIENT_ID: &str = "";
+const PRESET_MAL_CLIENT_ID: &str = "";
+
+fn preset_client_id_env(service: TrackerService) -> String {
+    let key = match service {
+        TrackerService::AniList => "MIKEYOMI_ANILIST_CLIENT_ID",
+        TrackerService::MyAnimeList => "MIKEYOMI_MAL_CLIENT_ID",
+    };
+    std::env::var(key)
+        .map(|value| value.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Returns the embedded OAuth client id for `service`, or an empty string when none is
+/// compiled in. Runtime environment overrides exist only for local testing; no personal
+/// account credentials are shipped in the source or release binaries.
+pub fn preset_client_id(service: TrackerService) -> String {
+    let from_env = preset_client_id_env(service);
+    if !from_env.is_empty() {
+        return from_env;
+    }
+    match service {
+        TrackerService::AniList => PRESET_ANILIST_CLIENT_ID.to_string(),
+        TrackerService::MyAnimeList => PRESET_MAL_CLIENT_ID.to_string(),
+    }
+}
+
+/// Optional runtime client secret override for local testing. Public builds compile no secret.
+pub fn preset_client_secret(service: TrackerService) -> String {
+    if service != TrackerService::MyAnimeList {
+        return String::new();
+    }
+    std::env::var("MIKEYOMI_MAL_CLIENT_SECRET")
+        .map(|value| value.trim().to_string())
+        .unwrap_or_default()
+}
+
+pub fn has_preset_client(service: TrackerService) -> bool {
+    !preset_client_id(service).is_empty()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OAuthFlow {
     /// AniList implicit grant: the token arrives in the URL fragment; our callback page forwards
@@ -783,11 +828,13 @@ pub fn mal_authorize_url(
     )
 }
 
-pub fn anilist_authorize_url(client_id: &str, redirect_uri: &str) -> String {
+/// AniList takes the redirect target from the application's registered Redirect URL; its
+/// implicit-grant docs do not send a `redirect_uri` parameter (and sending one can make the
+/// authorization fail with an OAuth grant error after login).
+pub fn anilist_authorize_url(client_id: &str, _redirect_uri: &str) -> String {
     format!(
-        "https://anilist.co/api/v2/oauth/authorize?client_id={}&redirect_uri={}&response_type=token",
+        "https://anilist.co/api/v2/oauth/authorize?client_id={}&response_type=token",
         urlencode(client_id.trim()),
-        urlencode(redirect_uri),
     )
 }
 

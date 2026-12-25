@@ -9461,81 +9461,87 @@ impl ReaderApp {
                 ui.add_space(4.0);
             }
         });
-        let account = self.tracking.account(self.tracking_service).to_string();
-        let status = if account.is_empty() {
-            crate::i18n::t("Bağlı değil").to_string()
-        } else {
-            crate::trf!("Bağlı hesap: {account}", "Connected account: {account}").to_string()
-        };
-        ui.label(
-            egui::RichText::new(status)
-                .font(ui_theme::font_medium(12.5))
-                .color(if account.is_empty() {
-                    pal.on_surface_variant
-                } else {
-                    pal.primary
-                }),
-        );
-        ui.add_space(6.0);
-        let mut connect_now = false;
+        let service = self.tracking_service;
+        let account = self.tracking.account(service).to_string();
+        let mut disconnect = false;
         ui.horizontal_wrapped(|ui| {
-            let edit_w = (ui.available_width() - 190.0).max(140.0);
-            ui.add_enabled_ui(!busy, |ui| {
-                ui.add_sized(
-                    [edit_w, 32.0],
-                    egui::TextEdit::singleline(&mut self.tracking_token_input)
-                        .password(true)
-                        .font(ui_theme::font_regular(13.0))
-                        .text_color(pal.on_surface)
-                        .hint_text(crate::i18n::t("Erişim anahtarı (token)")),
-                );
-            });
-            if ui
-                .add_enabled_ui(!busy, |ui| {
-                    ui_theme::m3_button(
-                        ui,
-                        pal,
-                        ButtonKind::Filled,
-                        crate::i18n::t("Bağlan"),
-                        Some(Icon::Check),
-                        true,
-                    )
-                })
-                .inner
-                .clicked()
-            {
-                connect_now = true;
-            }
+            let status = if account.is_empty() {
+                crate::i18n::t("Bağlı değil").to_string()
+            } else {
+                crate::trf!("Bağlı hesap: {account}", "Connected account: {account}").to_string()
+            };
+            ui.label(
+                egui::RichText::new(status)
+                    .font(ui_theme::font_medium(12.5))
+                    .color(if account.is_empty() {
+                        pal.on_surface_variant
+                    } else {
+                        pal.primary
+                    }),
+            );
             if !account.is_empty()
                 && ui_theme::m3_button(
                     ui,
                     pal,
                     ButtonKind::Outlined,
-                    crate::i18n::t("Bağlantıyı kes"),
+                    desktop::tr("Bağlantıyı kes", "Disconnect"),
                     Some(Icon::Close),
                     !busy,
                 )
                 .clicked()
             {
-                let service = self.tracking_service;
-                self.tracking.tokens.remove(service.id());
-                self.tracking.accounts.remove(service.id());
-                self.tracking.refresh_tokens.remove(service.id());
-                self.tracking.expires_at_ms.remove(service.id());
-                self.tracking
-                    .links
-                    .retain(|_, link| link.service != service);
-                self.tracking.save();
-                self.tracking_token_input.clear();
-                self.tracking_message = Some(
-                    crate::trf!("{} bağlantısı kesildi.", "{} disconnected.", service.label())
-                        .to_string(),
-                );
-                self.tracking_error = None;
+                disconnect = true;
             }
         });
-        if connect_now {
-            self.start_tracking_connect(ctx);
+        if disconnect {
+            self.tracking.tokens.remove(service.id());
+            self.tracking.accounts.remove(service.id());
+            self.tracking.refresh_tokens.remove(service.id());
+            self.tracking.expires_at_ms.remove(service.id());
+            self.tracking
+                .links
+                .retain(|_, link| link.service != service);
+            self.tracking.save();
+            self.tracking_token_input.clear();
+            self.tracking_message = Some(
+                crate::trf!(
+                    "{} bağlantısı kesildi.",
+                    "{} disconnected.",
+                    service.label()
+                )
+                .to_string(),
+            );
+            self.tracking_error = None;
+        }
+
+        ui.add_space(8.0);
+        let preset_id = crate::tracking::preset_client_id(service);
+        let has_preset = !preset_id.is_empty();
+        let connect_label = match service {
+            crate::tracking::TrackerService::AniList => {
+                desktop::tr("AniList ile bağlan", "Connect with AniList")
+            }
+            crate::tracking::TrackerService::MyAnimeList => {
+                desktop::tr("MyAnimeList ile bağlan", "Connect with MyAnimeList")
+            }
+        };
+        let can_connect = !busy
+            && (has_preset || !self.tracking_client_id_input.trim().is_empty());
+        if ui
+            .add_enabled_ui(can_connect, |ui| {
+                ui_theme::m3_button(
+                    ui,
+                    pal,
+                    ButtonKind::Filled,
+                    connect_label,
+                    Some(Icon::Globe),
+                    true,
+                )
+            })
+            .inner
+            .clicked()
+        {
+            self.start_tracking_oauth(ctx);
         }
         if self.tracking_busy {
             ui.horizontal(|ui| {
@@ -9549,69 +9555,213 @@ impl ReaderApp {
                     crate::i18n::t("Bağlanıyor...")
                 });
             });
+        } else if has_preset {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(match service {
+                        crate::tracking::TrackerService::AniList => desktop::tr(
+                            "Tek tıkla bağlan: tarayıcıda AniList oturumunu açıp onaylaman yeterli.",
+                            "One-click connect: just sign in to AniList in the browser and approve.",
+                        ),
+                        crate::tracking::TrackerService::MyAnimeList => desktop::tr(
+                            "Tek tıkla bağlan: tarayıcıda MyAnimeList oturumunu açıp izin vermen yeterli.",
+                            "One-click connect: just sign in to MyAnimeList in the browser and allow access.",
+                        ),
+                    })
+                    .font(ui_theme::font_regular(11.5))
+                    .color(pal.on_surface_variant),
+                )
+                .wrap(),
+            );
         }
-        ui.add_space(4.0);
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(crate::i18n::t(
-                    "AniList (anilist.co/settings/developer) veya MyAnimeList (myanimelist.net/apiconfig) üzerinden aldığınız OAuth erişim anahtarını yapıştırın. Anahtar yalnızca bu cihazda saklanır.",
-                ))
-                .font(ui_theme::font_regular(11.5))
-                .color(pal.on_surface_variant),
-            )
-            .wrap(),
-        );
 
-        // One-click token pages + browser OAuth helper using the user's own API client.
-        ui.add_space(8.0);
-        ui_theme::divider(ui, pal);
-        ui.add_space(8.0);
-        let service = self.tracking_service;
-        ui.label(
-            egui::RichText::new(desktop::tr(
-                "Token al veya tarayıcı ile bağlan",
-                "Get a token or connect with browser",
-            ))
-            .font(ui_theme::font_medium(13.5))
-            .color(pal.on_surface),
-        );
-        ui.add_space(4.0);
-        let mut open_page = false;
-        let mut copy_redirect = false;
-        ui.horizontal_wrapped(|ui| {
-            let page_label = match service {
-                crate::tracking::TrackerService::AniList => desktop::tr(
-                    "AniList token / API sayfasını aç",
-                    "Open AniList token / API page",
+        if !has_preset {
+            // No embedded OAuth application is compiled into this build: guide the user once
+            // through creating their own free API client (public PKCE / implicit app).
+            ui.add_space(6.0);
+            let instructions = match service {
+                crate::tracking::TrackerService::AniList => crate::trf!(
+                    "AniList anonim girişe izin vermez. Bir kez kendi ücretsiz API uygulamanı oluştur: AniList geliştirici sayfasında Create New Application → Redirect URL: {}. Sonra Client ID'yi aşağıya yaz ve 'AniList ile bağlan' düğmesine bas.",
+                    "AniList does not allow anonymous login. Create your free API application once: on the AniList developer page choose Create New Application → Redirect URL: {}. Then enter the Client ID below and press 'Connect with AniList'.",
+                    crate::tracking::OAUTH_REDIRECT_URI
                 ),
-                crate::tracking::TrackerService::MyAnimeList => desktop::tr(
-                    "MyAnimeList token / API sayfasını aç",
-                    "Open MyAnimeList token / API page",
+                crate::tracking::TrackerService::MyAnimeList => crate::trf!(
+                    "MyAnimeList anonim girişe izin vermez. Bir kez kendi ücretsiz API uygulamanı oluştur: API sayfasında Create ID → App Type: other, Redirect URL: {}. Sonra Client ID'yi aşağıya yaz ve 'MyAnimeList ile bağlan' düğmesine bas.",
+                    "MyAnimeList does not allow anonymous login. Create your free API application once: on the API page choose Create ID → App Type: other, Redirect URL: {}. Then enter the Client ID below and press 'Connect with MyAnimeList'.",
+                    crate::tracking::OAUTH_REDIRECT_URI
                 ),
             };
-            if ui
-                .add_enabled_ui(!busy, |ui| {
-                    ui_theme::m3_button(ui, pal, ButtonKind::Tonal, page_label, Some(Icon::Globe), true)
-                })
-                .inner
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(instructions)
+                        .font(ui_theme::font_regular(11.5))
+                        .color(pal.on_surface_variant),
+                )
+                .wrap(),
+            );
+            let mut open_page = false;
+            let mut copy_redirect = false;
+            ui.horizontal_wrapped(|ui| {
+                let page_label = match service {
+                    crate::tracking::TrackerService::AniList => desktop::tr(
+                        "AniList geliştirici sayfasını aç",
+                        "Open AniList developer page",
+                    ),
+                    crate::tracking::TrackerService::MyAnimeList => desktop::tr(
+                        "MyAnimeList API sayfasını aç",
+                        "Open MyAnimeList API page",
+                    ),
+                };
+                if ui
+                    .add_enabled_ui(!busy, |ui| {
+                        ui_theme::m3_button(
+                            ui,
+                            pal,
+                            ButtonKind::Tonal,
+                            page_label,
+                            Some(Icon::Globe),
+                            true,
+                        )
+                    })
+                    .inner
+                    .clicked()
+                {
+                    open_page = true;
+                }
+                if ui_theme::m3_button(
+                    ui,
+                    pal,
+                    ButtonKind::Text,
+                    desktop::tr("Bağlantı adresini kopyala", "Copy redirect URL"),
+                    None,
+                    true,
+                )
                 .clicked()
-            {
-                open_page = true;
+                {
+                    copy_redirect = true;
+                }
+            });
+            if open_page {
+                let url = match service {
+                    crate::tracking::TrackerService::AniList => {
+                        "https://anilist.co/settings/developer"
+                    }
+                    crate::tracking::TrackerService::MyAnimeList => {
+                        "https://myanimelist.net/apiconfig"
+                    }
+                };
+                if let Err(error) = open_external_url(url) {
+                    self.tracking_error = Some(error);
+                }
             }
+            if copy_redirect {
+                ctx.copy_text(crate::tracking::OAUTH_REDIRECT_URI.to_string());
+                self.tracking_message = Some(
+                    crate::trf!(
+                        "Yönlendirme adresi kopyalandı: {}",
+                        "Redirect URL copied: {}",
+                        crate::tracking::OAUTH_REDIRECT_URI
+                    )
+                    .to_string(),
+                );
+            }
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                let id_w = (ui.available_width() - 150.0).max(140.0);
+                ui.add_enabled_ui(!busy, |ui| {
+                    ui.add_sized(
+                        [id_w, 32.0],
+                        egui::TextEdit::singleline(&mut self.tracking_client_id_input)
+                            .font(ui_theme::font_regular(13.0))
+                            .text_color(pal.on_surface)
+                            .hint_text(desktop::tr("Client ID", "Client ID")),
+                    );
+                });
+            });
+            if service == crate::tracking::TrackerService::MyAnimeList {
+                ui.add_enabled_ui(!busy, |ui| {
+                    ui.add_sized(
+                        [ui.available_width().max(140.0), 32.0],
+                        egui::TextEdit::singleline(&mut self.tracking_client_secret_input)
+                            .password(true)
+                            .font(ui_theme::font_regular(13.0))
+                            .text_color(pal.on_surface)
+                            .hint_text(desktop::tr(
+                                "Client Secret (isteğe bağlı)",
+                                "Client Secret (optional)",
+                            )),
+                    );
+                });
+            }
+        }
+
+        // Keep manual token entry and custom API client fallback available in a collapsed
+        // section so the normal flow stays one-click.
+        ui.add_space(6.0);
+        let mut connect_now = false;
+        let mut open_token_page = false;
+        egui::CollapsingHeader::new(desktop::tr(
+            "Gelişmiş: elle token yapıştır",
+            "Advanced: paste token manually",
+        ))
+        .id_salt(("tracking_advanced", service.id()))
+        .default_open(false)
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let edit_w = (ui.available_width() - 190.0).max(140.0);
+                ui.add_enabled_ui(!busy, |ui| {
+                    ui.add_sized(
+                        [edit_w, 32.0],
+                        egui::TextEdit::singleline(&mut self.tracking_token_input)
+                            .password(true)
+                            .font(ui_theme::font_regular(13.0))
+                            .text_color(pal.on_surface)
+                            .hint_text(crate::i18n::t("Erişim anahtarı (token)")),
+                    );
+                });
+                if ui
+                    .add_enabled_ui(!busy, |ui| {
+                        ui_theme::m3_button(
+                            ui,
+                            pal,
+                            ButtonKind::Tonal,
+                            crate::i18n::t("Bağlan"),
+                            Some(Icon::Check),
+                            true,
+                        )
+                    })
+                    .inner
+                    .clicked()
+                {
+                    connect_now = true;
+                }
+            });
+            ui.add_space(4.0);
             if ui_theme::m3_button(
                 ui,
                 pal,
                 ButtonKind::Text,
-                desktop::tr("Bağlantı adresini kopyala", "Copy redirect URL"),
-                None,
-                true,
+                desktop::tr("Token / API sayfasını aç", "Open token / API page"),
+                Some(Icon::Globe),
+                !busy,
             )
             .clicked()
             {
-                copy_redirect = true;
+                open_token_page = true;
             }
+            ui.add_space(2.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(crate::i18n::t(
+                        "AniList (anilist.co/settings/developer) veya MyAnimeList (myanimelist.net/apiconfig) üzerinden aldığınız OAuth erişim anahtarını yapıştırın. Anahtar yalnızca bu cihazda saklanır.",
+                    ))
+                    .font(ui_theme::font_regular(11.5))
+                    .color(pal.on_surface_variant),
+                )
+                .wrap(),
+            );
         });
-        if open_page {
+        if open_token_page {
             let url = match service {
                 crate::tracking::TrackerService::AniList => "https://anilist.co/settings/developer",
                 crate::tracking::TrackerService::MyAnimeList => "https://myanimelist.net/apiconfig",
@@ -9620,80 +9770,8 @@ impl ReaderApp {
                 self.tracking_error = Some(error);
             }
         }
-        if copy_redirect {
-            ctx.copy_text(crate::tracking::OAUTH_REDIRECT_URI.to_string());
-            self.tracking_message = Some(
-                crate::trf!(
-                    "Yönlendirme adresi kopyalandı: {}",
-                    "Redirect URL copied: {}",
-                    crate::tracking::OAUTH_REDIRECT_URI
-                )
-                .to_string(),
-            );
-        }
-        let instructions = match service {
-            crate::tracking::TrackerService::AniList => crate::trf!(
-                "1) AniList geliştirici sayfasında Create New Application oluşturun ve Redirect URL olarak {} yazın. 2) Client ID'yi aşağıya girip 'Tarayıcı ile bağlan' düğmesine basın; açılan AniList sayfasında oturum açıp onaylayın, token otomatik alınır.",
-                "1) On the AniList developer page create a New Application with Redirect URL set to {}. 2) Enter the Client ID below and press 'Connect with browser'; sign in and approve on the AniList page, the token is captured automatically.",
-                crate::tracking::OAUTH_REDIRECT_URI
-            ),
-            crate::tracking::TrackerService::MyAnimeList => crate::trf!(
-                "1) MyAnimeList API sayfasında Create ID oluşturun (App Type: other, Redirect URL: {}). 2) Client ID (ve varsa Client Secret) bilgisini girip 'Tarayıcı ile bağlan' düğmesine basın; tarayıcıda onaylayın, token ve yenileme anahtarı otomatik alınır.",
-                "1) On the MyAnimeList API page create an ID (App Type: other, Redirect URL: {}). 2) Enter the Client ID (and Client Secret if present) and press 'Connect with browser'; approve in the browser, the token and refresh token are captured automatically.",
-                crate::tracking::OAUTH_REDIRECT_URI
-            ),
-        };
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(instructions)
-                    .font(ui_theme::font_regular(11.5))
-                    .color(pal.on_surface_variant),
-            )
-            .wrap(),
-        );
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            let id_w = (ui.available_width() - 190.0).max(140.0);
-            ui.add_enabled_ui(!busy, |ui| {
-                ui.add_sized(
-                    [id_w, 32.0],
-                    egui::TextEdit::singleline(&mut self.tracking_client_id_input)
-                        .font(ui_theme::font_regular(13.0))
-                        .text_color(pal.on_surface)
-                        .hint_text(desktop::tr("Client ID", "Client ID")),
-                );
-            });
-            if ui
-                .add_enabled_ui(!busy && !self.tracking_client_id_input.trim().is_empty(), |ui| {
-                    ui_theme::m3_button(
-                        ui,
-                        pal,
-                        ButtonKind::Filled,
-                        desktop::tr("Tarayıcı ile bağlan", "Connect with browser"),
-                        Some(Icon::Globe),
-                        true,
-                    )
-                })
-                .inner
-                .clicked()
-            {
-                self.start_tracking_oauth(ctx);
-            }
-        });
-        if service == crate::tracking::TrackerService::MyAnimeList {
-            ui.add_enabled_ui(!busy, |ui| {
-                ui.add_sized(
-                    [ui.available_width().max(140.0), 32.0],
-                    egui::TextEdit::singleline(&mut self.tracking_client_secret_input)
-                        .password(true)
-                        .font(ui_theme::font_regular(13.0))
-                        .text_color(pal.on_surface)
-                        .hint_text(desktop::tr(
-                            "Client Secret (isteğe bağlı)",
-                            "Client Secret (optional)",
-                        )),
-                );
-            });
+        if connect_now {
+            self.start_tracking_connect(ctx);
         }
     }
 
@@ -9702,7 +9780,12 @@ impl ReaderApp {
             return;
         }
         let service = self.tracking_service;
-        let client_id = self.tracking_client_id_input.trim().to_string();
+        let preset_id = crate::tracking::preset_client_id(service);
+        let client_id = if preset_id.is_empty() {
+            self.tracking_client_id_input.trim().to_string()
+        } else {
+            preset_id
+        };
         if client_id.is_empty() {
             self.tracking_error = Some(
                 desktop::tr(
@@ -9714,7 +9797,13 @@ impl ReaderApp {
             self.tracking_message = None;
             return;
         }
-        let client_secret = self.tracking_client_secret_input.trim().to_string();
+        let client_secret = if crate::tracking::has_preset_client(service) {
+            crate::tracking::preset_client_secret(service)
+        } else if service == crate::tracking::TrackerService::MyAnimeList {
+            self.tracking_client_secret_input.trim().to_string()
+        } else {
+            String::new()
+        };
         let listener = match crate::tracking::bind_oauth_listener() {
             Ok(listener) => listener,
             Err(error) => {
