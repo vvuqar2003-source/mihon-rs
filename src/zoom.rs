@@ -130,8 +130,6 @@ pub(crate) struct Settings {
     pub mode: Mode,
     pub trigger: Trigger,
     pub bubble_style: BubbleStyle,
-    /// Optional custom GitHub Releases base URL override for downloading zoom ONNX models.
-    pub model_base_url: String,
 }
 
 pub(super) struct SegMask {
@@ -858,7 +856,6 @@ impl Zoom {
         ui: &mut egui::Ui,
         ctx: &egui::Context,
         p: &crate::ui_theme::Palette,
-        settings: &mut Settings,
     ) {
         self.poll_downloads();
         let en = crate::i18n::is_english();
@@ -867,26 +864,6 @@ impl Zoom {
             ctx.request_repaint();
         }
         let downloading = self.downloader.is_downloading();
-
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(if en { "Model release URL" } else { "Model sürüm URL'si" })
-                    .font(crate::ui_theme::font_regular(13.5))
-                    .color(p.on_surface_variant),
-            );
-            let edit = egui::TextEdit::singleline(&mut settings.model_base_url)
-                .hint_text(models::DEFAULT_BASE_URL)
-                .desired_width((ui.available_width() - 80.0).max(160.0));
-            ui.add_enabled(!downloading, edit);
-            if !settings.model_base_url.trim().is_empty()
-                && ui
-                    .add_enabled(!downloading, egui::Button::new(if en { "Reset" } else { "Sıfırla" }))
-                    .clicked()
-            {
-                settings.model_base_url.clear();
-            }
-        });
-        ui.add_space(6.0);
 
         let missing: Vec<&'static models::ModelSpec> = models::MODELS
             .iter()
@@ -899,7 +876,7 @@ impl Zoom {
                 "Eksik tüm modelleri indir"
             };
             if ui.button(label).clicked() {
-                self.downloader.start(ctx, &settings.model_base_url, missing);
+                self.downloader.start(ctx, missing);
             }
             ui.add_space(6.0);
         } else if downloading {
@@ -977,8 +954,7 @@ impl Zoom {
                                 )
                                 .clicked()
                             {
-                                self.downloader
-                                    .start(ctx, &settings.model_base_url, vec![spec]);
+                                self.downloader.start(ctx, vec![spec]);
                             }
                         });
                     });

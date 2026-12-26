@@ -6,14 +6,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 
-/// Default GitHub Releases URL hosting the zoom ONNX models.
-/// Override via the "Model release URL" setting in Speech Bubble / Panel Zooming
-/// or the `MIKEYOMI_ZOOM_MODELS_URL` environment variable.
-pub const DEFAULT_BASE_URL: &str =
-    "https://github.com/vvuqar2003-source/mikeyomi/releases/download/zoom-models-v1";
-
 pub struct ModelSpec {
     pub file: &'static str,
+    pub url: &'static str,
     pub label_en: &'static str,
     pub label_tr: &'static str,
     pub role_en: &'static str,
@@ -25,6 +20,7 @@ pub struct ModelSpec {
 pub const MODELS: &[ModelSpec] = &[
     ModelSpec {
         file: "chika.onnx",
+        url: "https://github.com/nativedodger/mikeyomi/releases/download/zoom-models-v1/chika.onnx",
         label_en: "Panel Detector (chika)",
         label_tr: "Panel Algılayıcı (chika)",
         role_en: "Panel zoom + reading order context (640px)",
@@ -34,6 +30,7 @@ pub const MODELS: &[ModelSpec] = &[
     },
     ModelSpec {
         file: "manga109.onnx",
+        url: "https://huggingface.co/NeuronCState/manga109-segmentation-bubble-onnx/resolve/main/best.onnx",
         label_en: "Bubble Cutout (manga109)",
         label_tr: "Balon Kesim (manga109)",
         role_en: "Exact bubble silhouette masks (1600px)",
@@ -43,6 +40,7 @@ pub const MODELS: &[ModelSpec] = &[
     },
     ModelSpec {
         file: "ogkalu.onnx",
+        url: "https://github.com/nativedodger/mikeyomi/releases/download/zoom-models-v1/ogkalu.onnx",
         label_en: "Bubble Card (ogkalu)",
         label_tr: "Balon Kart (ogkalu)",
         role_en: "Cross-style bubble bounding boxes (1024px)",
@@ -52,62 +50,27 @@ pub const MODELS: &[ModelSpec] = &[
     },
 ];
 
-pub fn resolve_base_url(custom: &str) -> String {
-    let trimmed = custom.trim();
-    if !trimmed.is_empty() {
-        return trimmed.trim_end_matches('/').to_string();
-    }
-    if let Ok(env_url) = std::env::var("MIKEYOMI_ZOOM_MODELS_URL") {
-        let env_trimmed = env_url.trim();
-        if !env_trimmed.is_empty() {
-            return env_trimmed.trim_end_matches('/').to_string();
-        }
-    }
-    DEFAULT_BASE_URL.to_string()
-}
-
-pub fn model_url(base_url: &str, file: &str) -> String {
-    format!("{}/{file}", resolve_base_url(base_url))
-}
-
-/// Directory where in-app downloaded zoom models are stored.
+/// Directory where downloaded zoom models are stored.
 pub fn storage_dir() -> Option<PathBuf> {
     crate::app_paths::data_dir().map(|dir| dir.join("models").join("zoom"))
 }
 
-/// Finds an installed zoom model, checking:
-/// 1. `MIKEYOMI_ZOOM_MODELS/<file>`
-/// 2. `<exe>/models/zoom/<file>` (local/bundled override)
-/// 3. `<data_dir>/models/zoom/<file>` (in-app GitHub downloads)
+/// Finds an installed zoom model in `<data_dir>/models/zoom/<file>`.
 pub fn find_model(file: &str) -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("MIKEYOMI_ZOOM_MODELS") {
-        let candidate = PathBuf::from(dir).join(file);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        let candidate = exe.with_file_name("models").join("zoom").join(file);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
     storage_dir()
         .map(|dir| dir.join(file))
         .filter(|path| path.is_file())
 }
 
-/// Returns true if the file exists in the user-managed download folder (deletable in UI).
+/// Returns true if the file exists in the download folder (deletable in UI).
 pub fn is_downloaded(file: &str) -> bool {
-    storage_dir()
-        .map(|dir| dir.join(file).is_file())
-        .unwrap_or(false)
+    find_model(file).is_some()
 }
 
 pub fn missing_message(file: &str) -> String {
     if crate::i18n::is_english() {
         format!(
-            "Missing zoom model: {file}. Open Settings -> Speech Bubble / Panel Zooming to download from GitHub."
+            "Missing zoom model: {file}. Open Settings -> Speech Bubble / Panel Zooming to download."
         )
     } else {
         format!(
@@ -132,24 +95,19 @@ fn hex_encode(bytes: &[u8]) -> String {
 
 fn download_one(
     ctx: &egui::Context,
-    url: &str,
     spec: &'static ModelSpec,
     dest_dir: &PathBuf,
-    verify_sha256: bool,
     downloaded: &AtomicU64,
     total: &AtomicU64,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err(format!("Unsupported model URL: {url}"));
-    }
     fs::create_dir_all(dest_dir)
         .map_err(|e| format!("Could not create {}: {e}", dest_dir.display()))?;
     let final_path = dest_dir.join(spec.file);
     let part_path = dest_dir.join(format!("{}.part", spec.file));
 
     let agent = crate::extensions::agent()?;
-    let response = match agent.get(url).call() {
+    let response = match agent.get(spec.url).call() {
         Ok(resp) => resp,
         Err(ureq::Error::Status(code, _)) => {
             return Err(format!("HTTP {code} while downloading {}", spec.file));
@@ -208,21 +166,15 @@ fn download_one(
     }
     drop(file);
 
-    if written < 1024 {
+    let digest = hex_encode(&hasher.finalize());
+    if digest != spec.sha256 {
         let _ = fs::remove_file(&part_path);
-        return Err(format!("Downloaded file for {} is unexpectedly small.", spec.file));
-    }
-    if verify_sha256 {
-        let digest = hex_encode(&hasher.finalize());
-        if digest != spec.sha256 {
-            let _ = fs::remove_file(&part_path);
-            return Err(format!(
-                "Checksum mismatch for {} (expected {}..., got {}...).",
-                spec.file,
-                &spec.sha256[..8],
-                &digest[..8]
-            ));
-        }
+        return Err(format!(
+            "Checksum mismatch for {} (expected {}..., got {}...).",
+            spec.file,
+            &spec.sha256[..8],
+            &digest[..8]
+        ));
     }
 
     if final_path.exists() {
@@ -302,12 +254,7 @@ impl Downloader {
         }
     }
 
-    pub fn start(
-        &mut self,
-        ctx: &egui::Context,
-        base_url: &str,
-        specs: Vec<&'static ModelSpec>,
-    ) {
+    pub fn start(&mut self, ctx: &egui::Context, specs: Vec<&'static ModelSpec>) {
         if self.job.is_some() || specs.is_empty() {
             return;
         }
@@ -316,8 +263,6 @@ impl Downloader {
             self.status = Some("Could not determine local app data directory.".to_string());
             return;
         };
-        let resolved_base = resolve_base_url(base_url);
-        let verify_sha256 = resolved_base == DEFAULT_BASE_URL;
         let current_file = Arc::new(std::sync::Mutex::new(specs[0].file.to_string()));
         let downloaded = Arc::new(AtomicU64::new(0));
         let total = Arc::new(AtomicU64::new(specs[0].size_bytes));
@@ -346,13 +291,10 @@ impl Downloader {
                 if let Ok(mut name) = thread_file.lock() {
                     *name = spec.file.to_string();
                 }
-                let url = model_url(&resolved_base, spec.file);
                 if let Err(err) = download_one(
                     &thread_ctx,
-                    &url,
                     spec,
                     &dest_dir,
-                    verify_sha256,
                     &thread_done,
                     &thread_total,
                     &thread_cancel,
@@ -400,19 +342,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resolve_url_trims_trailing_slash() {
-        assert_eq!(
-            model_url("https://example.com/releases/", "chika.onnx"),
-            "https://example.com/releases/chika.onnx"
-        );
-        assert_eq!(
-            resolve_base_url("   "),
-            std::env::var("MIKEYOMI_ZOOM_MODELS_URL")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| s.trim().trim_end_matches('/').to_string())
-                .unwrap_or_else(|| DEFAULT_BASE_URL.to_string())
-        );
+    fn model_urls_are_hardcoded_https() {
+        assert_eq!(MODELS.len(), 3);
+        for spec in MODELS {
+            assert!(spec.url.starts_with("https://"));
+            assert_eq!(spec.sha256.len(), 64);
+        }
+        assert!(MODELS[1].url.contains("huggingface.co/NeuronCState/manga109-segmentation-bubble-onnx"));
     }
 
     #[test]

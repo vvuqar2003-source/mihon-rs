@@ -416,9 +416,9 @@ impl ReaderApp {
                                         )
                                     };
                                     text(ui, help, 13., p.on_surface_variant);
-                                    section(ui, p, tr("Modeller (GitHub)", "Models (GitHub)"));
+                                    section(ui, p, tr("Modeller", "Models"));
                                     ui.add_space(8.);
-                                    self.zoom.models_ui(ui, ctx, p, &mut draft.zoom);
+                                    self.zoom.models_ui(ui, ctx, p);
                                 }
                                 _ => self.local_files(ui, p),
                             }
