@@ -19,6 +19,7 @@ impl ReaderApp {
                 if icon_button(ui, p, Icon::Back, tr("Bölümlere dön", "Back to chapters")).clicked()
                 {
                     self.reader_open = false;
+                    self.desktop.reader_settings_open = false;
                     let title = self
                         .selected_manga
                         .map(|i| format!("{} | Mikeyomi", self.mangas[i].name))
@@ -31,7 +32,7 @@ impl ReaderApp {
                 let font = font_medium(16.);
                 let chapter = self.chapter().map_or("", |c| c.name.as_str());
                 #[cfg(translation)]
-                let mut reserved = 250.0;
+                let mut reserved = 300.0;
                 #[cfg(translation)]
                 {
                     if translation_state.info.is_some_and(|info| info.total > 0) {
@@ -48,7 +49,7 @@ impl ReaderApp {
                     }
                 }
                 #[cfg(not(translation))]
-                let reserved = 250.0;
+                let reserved = 290.0;
                 let label = ui_theme::ellipsize(
                     ctx,
                     &format!("{}   /   {chapter}", m.name),
@@ -57,7 +58,24 @@ impl ReaderApp {
                 );
                 ui.label(RichText::new(label).font(font).color(p.on_surface));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(16.);
+                    ui.add_space(12.);
+                    let gear = icon_button(
+                        ui,
+                        p,
+                        Icon::Settings,
+                        tr("Okuyucu ayarları", "Reader settings"),
+                    );
+                    if self.desktop.reader_settings_open {
+                        ui.painter().circle_stroke(
+                            gear.rect.center(),
+                            15.,
+                            egui::Stroke::new(1.5, p.primary),
+                        );
+                    }
+                    if gear.clicked() {
+                        self.desktop.reader_settings_open = !self.desktop.reader_settings_open;
+                    }
+                    ui.add_space(4.);
                     for (mode, name) in [
                         (ReadingMode::Webtoon, "Webtoon"),
                         (ReadingMode::Rtl, "RTL"),
@@ -198,6 +216,221 @@ impl ReaderApp {
         );
         if jump != 0 {
             self.jump_chapter(ctx, jump)
+        }
+    }
+
+    pub(in crate::gui) fn desktop_reader_mini_settings(&mut self, ctx: &Context, p: &Palette) {
+        if !self.desktop.reader_settings_open {
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.desktop.reader_settings_open = false;
+            return;
+        }
+        let mut draft = self.settings.clone();
+        let area_resp = egui::Area::new(egui::Id::new("reader_mini_settings_popover"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::RIGHT_TOP, vec2(-12., 60.))
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(p.surface_container)
+                    .stroke(egui::Stroke::new(1.0, p.outline_variant))
+                    .rounding(egui::Rounding::same(14.0))
+                    .inner_margin(egui::Margin::same(14.0))
+                    .shadow(egui::epaint::Shadow {
+                        offset: vec2(0., 6.),
+                        blur: 18.,
+                        spread: 0.,
+                        color: egui::Color32::from_black_alpha(120),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(276.);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(tr("Okuyucu ayarları", "Reader settings"))
+                                    .font(font_bold(14.5))
+                                    .color(p.on_surface),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if icon_button(ui, p, Icon::Close, tr("Kapat", "Close")).clicked() {
+                                    self.desktop.reader_settings_open = false;
+                                }
+                            });
+                        });
+                        ui.add_space(6.);
+                        divider(ui, p);
+                        ui.add_space(8.);
+
+                        #[cfg(translation)]
+                        {
+                            use crate::zoom::{BubbleStyle, Mode, Trigger};
+                            ui.label(
+                                RichText::new(tr(
+                                    "Konuşma Balonu / Panel Yakınlaştırma",
+                                    "Bubble / Panel Zoom",
+                                ))
+                                .font(font_bold(13.5))
+                                .color(p.primary),
+                            );
+                            ui.add_space(6.);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(tr("Hedef", "Target"))
+                                        .font(font_regular(12.5))
+                                        .color(p.on_surface_variant),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    super::preferences::choices(
+                                        ui,
+                                        p,
+                                        &mut draft.zoom.mode,
+                                        &[
+                                            (Mode::Panel, tr("Panel", "Panel")),
+                                            (Mode::Bubble, tr("Balon", "Bubble")),
+                                        ],
+                                    );
+                                });
+                            });
+                            if draft.zoom.mode == Mode::Bubble {
+                                ui.add_space(4.);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(tr("Stil", "Style"))
+                                            .font(font_regular(12.5))
+                                            .color(p.on_surface_variant),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        super::preferences::choices(
+                                            ui,
+                                            p,
+                                            &mut draft.zoom.bubble_style,
+                                            &[
+                                                (BubbleStyle::Card, tr("Kart", "Card")),
+                                                (BubbleStyle::Bubble, tr("Kesim", "Cutout")),
+                                            ],
+                                        );
+                                    });
+                                });
+                            }
+                            ui.add_space(4.);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(tr("Tetik", "Trigger"))
+                                        .font(font_regular(12.5))
+                                        .color(p.on_surface_variant),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    super::preferences::choices(
+                                        ui,
+                                        p,
+                                        &mut draft.zoom.trigger,
+                                        &[
+                                            (Trigger::Click, tr("Tıkla", "Click")),
+                                            (Trigger::Hover, tr("Üzerinde", "Hover")),
+                                        ],
+                                    );
+                                });
+                            });
+                            ui.add_space(8.);
+                            divider(ui, p);
+                            ui.add_space(8.);
+                        }
+
+                        ui.label(
+                            RichText::new(tr("Okuma", "Reading"))
+                                .font(font_bold(13.5))
+                                .color(p.primary),
+                        );
+                        ui.add_space(6.);
+                        let mut mode = self.reading_mode;
+                        ui.horizontal(|ui| {
+                            super::preferences::choices(
+                                ui,
+                                p,
+                                &mut mode,
+                                &[
+                                    (ReadingMode::Ltr, "LTR"),
+                                    (ReadingMode::Rtl, "RTL"),
+                                    (ReadingMode::Webtoon, "Webtoon"),
+                                ],
+                            );
+                        });
+                        if mode != self.reading_mode {
+                            self.set_reading_mode(ctx, mode);
+                        }
+                        if self.reading_mode != ReadingMode::Webtoon {
+                            ui.add_space(6.);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(tr("Genişliğe sığdır", "Fit width"))
+                                        .font(font_regular(12.5))
+                                        .color(p.on_surface),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let mut fw = self.fit_width;
+                                    let (r, resp) = ui
+                                        .allocate_exact_size(egui::vec2(38., 22.), Sense::click());
+                                    if resp
+                                        .clone()
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
+                                        fw = !fw;
+                                        self.fit_width = fw;
+                                        draft.fit_width = fw;
+                                    }
+                                    let t = ui.ctx().animate_bool_with_time(resp.id, fw, 0.12);
+                                    ui.painter()
+                                        .rect_filled(r, 11., Palette::mix(p.outline, p.primary, t));
+                                    ui.painter().circle_filled(
+                                        r.left_center() + egui::vec2(11. + 16. * t, 0.),
+                                        7.5,
+                                        Palette::mix(p.surface, p.on_primary, t),
+                                    );
+                                });
+                            });
+                        }
+                        ui.add_space(6.);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(tr("Çubukları gizle (H)", "Hide bars (H)"))
+                                    .font(font_regular(12.5))
+                                    .color(p.on_surface),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if m3_button(
+                                    ui,
+                                    p,
+                                    ButtonKind::Outlined,
+                                    tr("Gizle", "Hide"),
+                                    None,
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    self.reader_bars_hidden = true;
+                                    self.desktop.reader_settings_open = false;
+                                }
+                            });
+                        });
+                    });
+            });
+
+        // Close on click outside popover (below the top header so the gear click toggles normally)
+        let outside_click = ctx.input(|i| {
+            i.pointer.primary_clicked()
+                && i.pointer.interact_pos().is_some_and(|pos| {
+                    pos.y > 54.0 && !area_resp.response.rect.contains(pos)
+                })
+        });
+        if outside_click {
+            self.desktop.reader_settings_open = false;
+        }
+
+        if draft != self.settings {
+            self.settings = draft;
+            self.settings.save();
+            ctx.request_repaint();
         }
     }
 }

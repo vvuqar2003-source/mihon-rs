@@ -16,3 +16,5 @@ pub mod tachibk;
 pub mod translation;
 pub mod tracking;
 pub mod ui_theme;
+#[cfg(translation)]
+pub(crate) mod zoom;
